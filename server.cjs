@@ -73,7 +73,10 @@ console.log('[storage] DATA_DIR =', DATA_DIR);
 // ===== روابط الصور (غيّرها هون كل ما تنتهي صلاحيتها) =====
 const BG_URL = 'https://cdn.phototourl.com/member/2026-10-18-d2829827-b34e-4802-a30c-e0765b1e37b1.png';
 const LOGO_URL = 'https://cdn.phototourl.com/member/2026-10-18-38b595d3-aa48-496c-a956-d6ba8f8be4a6.png';
-
+// صورة البوت الافتراضية بصفحة "بروفايل البوت" (حط رابط GIF مباشر)
+const BOT_AVATAR_GIF = 'https://www.image2url.com/r2/default/gifs/1796071504596-14ac2b9a-b6ab-4e25-ab90-207e79c9a7ff.gif';
+// مكان البنر المتحرك (فاضي هلأ، بتحط رابط GIF هون لاحقاً)
+const BOT_BANNER_GIF = '';
 if (!/^\d{15,25}$/.test(String(CLIENT_ID))) {
   console.error('CONFIG.CLIENT_ID غير صحيح: ضع Application ID (أرقام فقط).');
   process.exit(1);
@@ -1336,10 +1339,10 @@ app.get('/api/guild/:id/botprofile', auth, wrap(async (req, res) => {
   const uid = client.user.id;
   res.json({
     guildName: info.name, canManage: info.canManage, premium: info.premium,
-    bot: { name: client.user.username, tag: client.user.tag, avatar: client.user.displayAvatarURL({ size: 256, extension: 'png' }) },
+    bot: { name: client.user.username, tag: client.user.tag, avatar: BOT_AVATAR_GIF || client.user.displayAvatarURL({ size: 256, extension: 'png' }) },
     nick: m.nick || '',
     avatar: m.avatar ? `${CDN}/guilds/${info.id}/users/${uid}/avatars/${m.avatar}.${ext(m.avatar)}?size=256` : null,
-    banner: m.banner ? `${CDN}/guilds/${info.id}/users/${uid}/banners/${m.banner}.${ext(m.banner)}?size=600` : null,
+    banner: m.banner ? `${CDN}/guilds/${info.id}/users/${uid}/banners/${m.banner}.${ext(m.banner)}?size=600` : (BOT_BANNER_GIF || null),
   });
 }));
 
@@ -17022,4 +17025,4 @@ const DASH_HTML = `<!doctype html>
   <script src="/app.js"></script>
   <script src="/dash.js"></script>
 </body>
-</html>`;
+</html>`
