@@ -326,6 +326,8 @@ function startBot(withMembers = true) {
     muteSweep().catch(() => {});
         prisonSweep().catch(() => {});
     setInterval(() => prisonSweep().catch(() => {}), 30000);
+        banSweep().catch(() => {});
+    setInterval(() => banSweep().catch(() => {}), 30000);
     setInterval(() => muteSweep().catch(() => {}), 30000);
         setInterval(() => sprSweep().catch(() => {}), 30000);
     setInterval(() => topsSweep().catch(() => {}), 60000);
@@ -3258,6 +3260,7 @@ function usageCard(msg, name) {
       { name: 'الأختصارات:', value: al.length ? al.join('\n') : 'لا يوجد' },
       { name: 'الاستخدام:', value: `${name}! ${args}`.trim() },
       { name: 'أمثلة للأمر:', value: exs.length ? exs.map((x) => `${name}! ${fix(x)}`).join('\n') : `${name}!` }));
+      }
 // قائمة منشنات بحد أقصى للأحرف (حد ديسكورد لنصوص V2 مجتمعة 4000)
 const fitList = (arr, max = 1300) => {
   let out = '', n = 0;
@@ -3289,11 +3292,12 @@ async function botStatusCard(msg) {
     ] }],
   } });
 }
-    }// ---------- رتبة الميوت الكتابي ----------
+// ---------- رتبة الميوت الكتابي ----------
 const MUTE_DENY = { SendMessages: false, SendMessagesInThreads: false, CreatePublicThreads: false, CreatePrivateThreads: false, AddReactions: false };
 async function muteRole(guild) {
   const s = S(guild.id);
-  let role = s.muteRole && guild.roles.cache.get(s.muteRole);
+  await guild.roles.fetch().catch(() => {});
+let role = s.muteRole && guild.roles.cache.get(s.muteRole);
   if (!role) {
     role = await guild.roles.create({ name: 'Muted', permissions: [], reason: 'OPS mute role' });
     s.muteRole = role.id; dirty = true;
@@ -3389,7 +3393,9 @@ function parsePenalty(a) {
 // رتبة + روم واحد فقط (ينعملوا أول مرة). كل الرومات الباقية تنخفي عن الرتبة.
 async function prisonRole(guild) {
   const s = S(guild.id), V = PermissionFlagsBits;
-  let role = s.prisonRole && guild.roles.cache.get(s.prisonRole);
+  await guild.roles.fetch().catch(() => {});
+await guild.channels.fetch().catch(() => {});
+let role = s.prisonRole && guild.roles.cache.get(s.prisonRole);
   if (!role) {
     role = await guild.roles.create({ name: 'Prison', permissions: [], reason: 'OPS prison role' });
     s.prisonRole = role.id; dirty = true;
@@ -3417,6 +3423,7 @@ async function prisonRole(guild) {
 
 async function applyPrison(guild, mod, m, ms, reason) {
   const { role, room } = await prisonRole(guild);
+  await m.fetch().catch(() => {});
   need(role.editable, 'رتبة البوت لازم تكون أعلى من رتبة السجن.');
   const P = dbk('prison', guild.id);
   const prev = P[m.id];
@@ -4444,7 +4451,7 @@ async function onBotsInteraction(i) {
 }
 
 HANDLERS.detlog = async function (msg, mod) {
-  need(S(msg.guildId).logmade, 'ما في قنوات لوق منشأة بالبوت.');
+  need(S(msg.guildId).logmade || S(msg.guildId).logs, 'ما في قنوات لوق منشأة بالبوت.');
   await msg.reply({
     embeds: [new EmbedBuilder().setColor(0xfbbf24).setDescription('**تأكيد حذف اللوقات واعادة ضبط الإعدادات**')],
     components: [{ type: 1, components: [
@@ -4462,21 +4469,31 @@ async function onDetlogInteraction(i) {
     const [, act, modId] = cid.split(':');
     if (i.user.id !== modId) return void (await i.reply({ content: 'هذا الزر للمشرف اللي كتب الأمر.', flags: 64 }));
     if (act === 'n') return void (await i.update({ content: 'تم الإلغاء.', embeds: [], components: [] }));
-    const g = i.guild, s = S(g.id), made = s.logmade;
-    if (!made) return void (await i.update({ content: 'ما في لوقات لحذفها.', embeds: [], components: [] }));
+    const g = i.guild, s = S(g.id), made = s.logmade, legacy = s.logs;
+    if (!made && !legacy) return void (await i.update({ content: 'ما في لوقات لحذفها.', embeds: [], components: [] }));
     await i.update({ content: 'جاري الحذف وإعادة الإعدادات...', embeds: [], components: [] });
-    s.logcfg = s.logcfg || {};
-    for (const [k, it] of Object.entries(made.items || {})) {
-      const cur = { ...(s.logcfg[k] || {}) };
-      if (cur.channel === it.id) cur.channel = it.prev && g.channels.cache.has(it.prev) ? it.prev : null;
-      s.logcfg[k] = cur;
-      const c = g.channels.cache.get(it.id);
-      if (c) await c.delete('OPS: detlog').catch(() => {});
+    if (made) {
+      s.logcfg = s.logcfg || {};
+      for (const [k, it] of Object.entries(made.items || {})) {
+        const cur = { ...(s.logcfg[k] || {}) };
+        if (cur.channel === it.id) cur.channel = it.prev && g.channels.cache.has(it.prev) ? it.prev : null;
+        s.logcfg[k] = cur;
+        const c = g.channels.cache.get(it.id);
+        if (c) await c.delete('OPS: detlog').catch(() => {});
+      }
+      const cat = g.channels.cache.get(made.category);
+      if (cat) await cat.delete('OPS: detlog').catch(() => {});
+      delete s.logmade;
     }
-    const cat = g.channels.cache.get(made.category);
-    if (cat) await cat.delete('OPS: detlog').catch(() => {});
-    delete s.logmade; dirty = true;
-    i.editReply({ content: 'تم حذف قنوات اللوق وإعادة كل لوق للروم اللي كان عليه.' }).catch(() => {});
+    if (legacy) {
+      for (const id of [...Object.values(legacy.ch || {}), legacy.category]) {
+        const c = id && g.channels.cache.get(id);
+        if (c) await c.delete('OPS: detlog').catch(() => {});
+      }
+      delete s.logs;
+    }
+    dirty = true;
+    i.editReply({ content: 'تم حذف قنوات اللوق وإعادة الإعدادات.' }).catch(() => {});
   } catch (e) { console.error('detlog:', e.message); }
 }
 // ===================== بطاقات الصور (أبيض وأسود) + الأوامر العامة الجديدة =====================
@@ -5200,8 +5217,13 @@ async function onCommand(msg) {
     await HANDLERS[name](msg, mod, words.slice(1));
         cmdLimitCheck(msg, mod, name).catch(() => {});
   } catch (e) {
+    if (e.silent) return;   // قائمة الأسباب انعرضت، مو خطأ
     if (e.usage && /الاستخدام/.test(e.message) && has(CMD_USAGE, name)) return usageCard(msg, name);
-    say(msg, e.usage ? e.message : 'تعذر التنفيذ: ' + discordMsg(e));
+    if (!e.usage) console.error(`[cmd:${name}]`, e && e.stack ? e.stack : e);
+    const raw = discordMsg(e);
+    const hint = /Missing Permissions|Missing Access/i.test(raw)
+      ? '\nتأكد إن رتبة البوت أعلى من رتبة العضو/الرتبة المستهدفة، وإن البوت عنده الصلاحية.' : '';
+    say(msg, e.usage ? e.message : 'تعذر التنفيذ: ' + raw + hint);
   }
 }
 
