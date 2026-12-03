@@ -721,7 +721,7 @@ app.get('/', (req, res) => {
   if (req.session.user) {
     html = html
       .replace('href="/login"', 'href="/dashboard"')
-      .replace('class="hbtn solid"', 'class="hbtn solid entered"')
+      .replace('class="hbtn solid" id="enterBtn"', 'class="hbtn solid entered" id="enterBtn"')
       .replace('تفعيل النظام</span>', 'دخول النظام</span>');
   }
   res.type('html').send(html);
@@ -863,6 +863,7 @@ app.get('/api/me', auth, (req, res) => {
     ...req.session.user,
     bot: { enabled: botEnabled, online: botReady },
     supportUrl: SUPPORT_URL,
+        inviteUrl: INVITE_URL,
     isOwner: OWNER_IDS.includes(req.session.user.id),
   });
 });
@@ -2992,7 +2993,7 @@ app.get('/api/guild/:id/commands', auth, wrap(async (req, res) => {
     guildPremium: isPremium(info.id),
     roles: roleList(info.id),
     channels: textChannels(info.id),
-    cmds: CMD_LIST.filter((c) => c.cat === cat).map((c) => ({ name: c.name, desc: c.desc, premium: c.premium, ...cmdCfg(info.id, c.name), pen: PEN_CMDS.includes(c.name) ? penCfg(info.id, c.name) : null })),
+    cmds: CMD_LIST.filter((c) => c.cat === cat).map((c) => ({ name: c.name, desc: c.desc, premium: c.premium, ...cmdCfg(info.id, c.name), pen: PEN_CMDS.includes(c.name) ? penCfg(info.id, c.name) : null, wr: c.name === 'warn' ? warnReasons(info.id) : null })),
   });
 }));
 
@@ -3031,10 +3032,10 @@ app.put('/api/guild/:id/commands', auth, wrap(async (req, res) => {
       }
       cur.aliases = out;
     }
-        if (b.penalty !== undefined && PEN_CMDS.includes(name)) {
-              if (b.wreasons !== undefined && name === 'warn') {
+    if (b.wreasons !== undefined && name === 'warn') {
       try { cur.wreasons = warnClean(b.wreasons); } catch (e) { return res.status(400).json({ error: e.code || 'bad_value' }); }
     }
+    if (b.penalty !== undefined && PEN_CMDS.includes(name)) {
       try { cur.penalty = penClean(b.penalty); } catch (e) { return res.status(400).json({ error: e.code || 'bad_value' }); }
     }
     next[name] = cur;
@@ -5443,67 +5444,8 @@ async function imgPunish(msg, cfg, hits) {
   if (n) setTimeout(() => client.rest.delete(Routes.channelMessage(msg.channelId, n.id)).catch(() => {}), 5000);
 }
 
-async function onImageScan(msg) {
-  if (!msg.guildId || !msg.author || msg.author.bot || msg.webhookId || !msg.attachments.size) return;
-  const cfg = imgCfg(msg.guildId);
-  if (!cfg.enabled) return;
-  if (!isPremium(msg.guildId)) return;
-  const lib = imgItemsOf(msg.guildId).filter((i) => !cfg.disabled.includes(i.id));
-  if (!lib.length && !cfg.adult) return;
-  const chIds = [msg.channelId, msg.channel && msg.channel.parentId].filter(Boolean);
-  if (cfg.channels.some((x) => chIds.includes(x))) return;
-  if (msg.member && msg.member.roles.cache.some((r) => cfg.roles.includes(r.id))) return;
-  const hits = [];
-  let n = 0;
-  for (const a of msg.attachments.values()) {
-    if (!a.contentType || !a.contentType.startsWith('image/') || a.size > 8 * 1048576) continue;
-    if (++n > 4) break;
-    try {
-      const r = await fetch(a.url, { signal: AbortSignal.timeout(10000) });
-      if (!r.ok) continue;
-      const buf = Buffer.from(await r.arrayBuffer());
-      const ext = (a.contentType.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '').slice(0, 4) || 'png';
-      const h = crypto.createHash('sha256').update(buf).digest('hex');
-      const exact = lib.find((i) => i.hash === h);
-      if (exact) { hits.push({ buf, ext, label: exact.name }); continue; }
-      if (lib.length && canvasLib) {
-        const ph = await imgDHash(buf).catch(() => null);
-        if (ph) {
-          let best = null, bd = 1e9;
-          for (const it of lib) { const p = await imgItemPh(it); if (!p) continue; const dd = imgHam(ph, p); if (dd < bd) { bd = dd; best = it; } }
-          if (best && bd <= IMG_SIM_MAX) { hits.push({ buf, ext, label: 'مشابهة لـ ' + best.name }); continue; }
-        }
-      }
-      if (cfg.adult && a.size > 15000 && await imgIsAdult(buf, ext).catch((e) => { console.error('[adult]', e.message); return false; })) {
-        hits.push({ buf, ext, label: '+18' });
-      }
-    } catch (_) {}
-  }
-  if (hits.length) await imgPunish(msg, cfg, hits);
-}
-async function onImageScan(msg) {
-  if (!msg.guildId || !msg.author || msg.author.bot || msg.webhookId || !msg.attachments.size) return;
-  const cfg = imgCfg(msg.guildId);
-  if (!cfg.enabled) return;
-  if (!isPremium(msg.guildId)) return;
-  const lib = imgItems().filter((i) => !cfg.disabled.includes(i.id));
-  if (!lib.length) return;
-  const chIds = [msg.channelId, msg.channel && msg.channel.parentId].filter(Boolean);
-  if (cfg.channels.some((x) => chIds.includes(x))) return;
-  if (msg.member && msg.member.roles.cache.some((r) => cfg.roles.includes(r.id))) return;
-  const sizes = new Set(lib.map((i) => i.size));
-  for (const a of msg.attachments.values()) {
-    // نحمّل فقط الصور اللي حجمها مطابق لحجم صورة بالمكتبة
-    if (!a.contentType || !a.contentType.startsWith('image/') || !sizes.has(a.size)) continue;
-    try {
-      const r = await fetch(a.url, { signal: AbortSignal.timeout(10000) });
-      if (!r.ok) continue;
-      const h = crypto.createHash('sha256').update(Buffer.from(await r.arrayBuffer())).digest('hex');
-      const hit = lib.find((i) => i.hash === h);
-      if (hit) return imgPunish(msg, cfg, hit);
-    } catch (_) {}
-  }
-}
+
+
 // ===================== الرتب التلقائية =====================
 const arolesCfg = (gid) => {
   const s = (db.settings[gid] || {}).autoroles || {};
@@ -5539,11 +5481,12 @@ app.put('/api/guild/:id/autoroles', auth, wrap(async (req, res) => {
 }));
 
 async function grantAutoRoles(m) {
+    { const pr = dbr('prison', m.guild.id)[m.id], prr = (db.settings[m.guild.id] || {}).prisonRole; if (pr && prr) m.roles.add(prr, 'OPS: prison (rejoin)').catch(() => {}); }
   const c = arolesCfg(m.guild.id);
   if (!c.enabled) return;
   const ids = (m.user.bot ? c.bots : c.users).filter((id) => {
     const r = m.guild.roles.cache.get(id);
-        { const pr = dbr('prison', m.guild.id)[m.id], prr = (db.settings[m.guild.id] || {}).prisonRole; if (pr && prr) m.roles.add(prr, 'OPS: prison (rejoin)').catch(() => {}); }
+
     return r && r.editable && !r.managed;
   });
   if (ids.length) await m.roles.add(ids, 'OPS: auto roles');
@@ -7687,7 +7630,7 @@ app.put('/api/guild/:id/mysec', auth, wrap(async (req, res) => {
   S(info.id).mysec = { enabled: b.enabled === true };
   dirty = true;
   res.json({ ok: true });
-res.json({ ok: true });
+
 
 }));// ===================== نظام العملات (RT Coin) =====================
 const ECO_VIP_ROLE = '1544858160982917261'; // رتبة المكافأة المميزة (غيّرها لرتبتك)
@@ -10955,10 +10898,10 @@ loadCoin();
           el('div', { class: 'phd' }, el('span', { class: 'hbox orange' }, icon('chat')), el('h3', {}, 'صلاحيات الشاتات')),
           lbl('شاتات مسموحة', 'okc'), pick('allowChannels', chans, 'الجميع مسموح'),
           lbl('شاتات محظورة', 'badc'), pick('blockChannels', chans, 'لا يوجد حظر')),
-        c.pen ? el('div', { class: 'csec' },
-                  c.wr ? el('div', { class: 'csec' },
+        c.wr ? el('div', { class: 'csec' },
           el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('shield')), el('h3', {}, 'أسباب التحذير')),
           warnEditor(c, ro)) : null,
+        c.pen ? el('div', { class: 'csec' },
           el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('shield')), el('h3', {}, 'نظام العقوبات (إذا لم يحدد وقت)')),
           penEditor(c, ro)) : null,
         el('div', { class: 'csec' },
@@ -15653,7 +15596,7 @@ const getLists = async () => {
                 ...(me.isOwner ? [{ id: 'premadmin', label: 'تفعيل البريميوم (مالك)', ic: 'crown', href: '#/premadmin' }] : []),
         { id: 'transactions', label: 'سجل عمليات OPS', ic: 'coin', href: '#/transactions' },
         { id: 'updates', label: 'آخر التحديثات', ic: 'megaphone', href: '#/updates', badge: newUpd ? 'NEW' : null },        { id: 'guide', label: 'الدليل والشروحات', ic: 'book', href: '#/guide' },
-        { id: 'support', label: 'الدعم الفني', ic: 'lifebuoy', href: 'https://discord.gg/XN6RfY4nc', ext: true },
+        { id: 'support', label: 'الدعم الفني', ic: 'lifebuoy', href: me.supportUrl, ext: true },
       ];
     }
     if (r.ctx === 'guild') items = items.concat(guildExtra(r));
@@ -16831,7 +16774,7 @@ const INDEX_HTML = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OPS COIN</title>
+  <title>OPS System — بوت ديسكورد عربي للحماية والتذاكر والإدارة</title>
     <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#050506">
   <meta name="mobile-web-app-capable" content="yes">
