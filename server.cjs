@@ -327,6 +327,8 @@ function startBot(withMembers = true) {
         prisonSweep().catch(() => {});
     setInterval(() => prisonSweep().catch(() => {}), 30000);
     setInterval(() => muteSweep().catch(() => {}), 30000);
+        banSweep().catch(() => {});
+    setInterval(() => banSweep().catch(() => {}), 30000);
         setInterval(() => sprSweep().catch(() => {}), 30000);
     setInterval(() => topsSweep().catch(() => {}), 60000);
     for (const g of c.guilds.cache.values()) {
@@ -726,7 +728,7 @@ app.get('/', (req, res) => {
 });
 app.get('/dashboard', (req, res) => {
   if (!req.session.user) return res.redirect('/');
-  res.type('html').send(DASH_HTML);
+  res.type('html').send(DASH_HTML.replace(/__SITE__/g, SITE_URL));
 });
 app.get('/soon', (req, res) => res.redirect('/dashboard'));
 
@@ -860,6 +862,7 @@ app.get('/api/me', auth, (req, res) => {
   res.json({
     ...req.session.user,
     bot: { enabled: botEnabled, online: botReady },
+        inviteUrl: INVITE_URL,
     supportUrl: SUPPORT_URL,
     isOwner: OWNER_IDS.includes(req.session.user.id),
   });
@@ -5479,7 +5482,7 @@ async function onImageScan(msg) {
   }
   if (hits.length) await imgPunish(msg, cfg, hits);
 }
-async function onImageScan(msg) {
+async function onImageScanOld(msg) {
   if (!msg.guildId || !msg.author || msg.author.bot || msg.webhookId || !msg.attachments.size) return;
   const cfg = imgCfg(msg.guildId);
   if (!cfg.enabled) return;
@@ -5537,6 +5540,7 @@ app.put('/api/guild/:id/autoroles', auth, wrap(async (req, res) => {
 }));
 
 async function grantAutoRoles(m) {
+    { const pr = dbr('prison', m.guild.id)[m.id], prr = (db.settings[m.guild.id] || {}).prisonRole; if (pr && prr) m.roles.add(prr, 'OPS: prison (rejoin)').catch(() => {}); }
   const c = arolesCfg(m.guild.id);
   if (!c.enabled) return;
   const ids = (m.user.bot ? c.bots : c.users).filter((id) => {
@@ -15651,7 +15655,7 @@ const getLists = async () => {
                 ...(me.isOwner ? [{ id: 'premadmin', label: 'تفعيل البريميوم (مالك)', ic: 'crown', href: '#/premadmin' }] : []),
         { id: 'transactions', label: 'سجل عمليات OPS', ic: 'coin', href: '#/transactions' },
         { id: 'updates', label: 'آخر التحديثات', ic: 'megaphone', href: '#/updates', badge: newUpd ? 'NEW' : null },        { id: 'guide', label: 'الدليل والشروحات', ic: 'book', href: '#/guide' },
-        { id: 'support', label: 'الدعم الفني', ic: 'lifebuoy', href: 'https://discord.gg/XN6RfY4nc', ext: true },
+        { id: 'support', label: 'الدعم الفني', ic: 'lifebuoy', href: me.supportUrl, ext: true },
       ];
     }
     if (r.ctx === 'guild') items = items.concat(guildExtra(r));
@@ -17026,7 +17030,7 @@ const DASH_HTML = `<!doctype html>
       window.addEventListener('appinstalled', function(){ b.style.display = 'none'; });
       b.addEventListener('click', function(){
         if (dp) { dp.prompt(); dp.userChoice.finally(function(){ dp = null; window.__dp = null; }); return; }
-        alert(ios ? 'لتثبيت التطبيق:\n1) اضغط زر المشاركة (Share) بسفاري\n2) اختر "إضافة إلى الشاشة الرئيسية"'
+        alert(ios ? 'لتثبيت التطبيق:\\n1) اضغط زر المشاركة (Share) بسفاري\\n2) اختر "إضافة إلى الشاشة الرئيسية"'
                   : 'لتثبيت التطبيق: افتح قائمة المتصفح ⋮ واختر "تثبيت التطبيق" أو "إضافة إلى الشاشة الرئيسية".');
       });
     })();
