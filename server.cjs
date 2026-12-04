@@ -5778,8 +5778,7 @@ app.get('/api/guild/:id/rolesmgr', auth, wrap(async (req, res) => {
   res.json({
     canManage: info.canManage,
     groups: RM_GROUPS.map(([title, ic, keys]) => ({ title, ic, keys })),
-    perms: Object.fromEntries(Object.entries(RM_PERMS).map(([k, [t, d]]) => [k, { title: t, desc: d }])),
-    roles,
+    perms: Object.fromEntries(Object.entries(RM_PERMS).map(([k, [t, d]]) => [k, { en: k.replace(/([a-z])([A-Z])/g, '$1 $2'), title: t, desc: d }])),    roles,
   });
 }));
 
@@ -12819,6 +12818,7 @@ loadCoin();
         : el('div', { class: 'empty' }, 'ما في رتب مطابقة.'));
     }
 
+    const openGroups = new Set();
     function drawEditor() {
       if (!cur && !draft) { put(edBox, el('div', { class: 'empty boxed' }, icon('tag'), el('p', {}, 'اختر رتبة من القائمة، أو اضغط «إنشاء رتبة جديدة»'))); return; }
       const isNew = !cur;
@@ -12837,23 +12837,41 @@ loadCoin();
         return el('label', { class: 'chk' }, c, label);
       };
 
-      const permRow = (k) => {
+      const permRow = (k, onCount) => {
         const p = d.perms[k], danger = RM_DANGER.includes(k);
         const sw = toggle(x.perms.includes(k), (v) => {
           if (v) { if (!x.perms.includes(k)) x.perms.push(k); } else x.perms = x.perms.filter((z) => z !== k);
-          touch();
+          onCount(); touch();
         }, ro);
         sw.classList.add(danger ? 't-red' : 'green');
         return el('div', { class: 'rmperm' + (danger ? ' danger' : '') },
           el('div', { class: 'rmpt' },
-            el('b', {}, p.title, danger ? el('span', { class: 'mbadge dng' }, 'حساسة') : null),
+            el('b', { class: 'rmen', dir: 'ltr' }, p.en, danger ? el('span', { class: 'mbadge dng' }, 'حساسة') : null),
+            el('span', { class: 'rmar' }, p.title),
             el('small', { class: 'rmdesc' }, p.desc)),
           sw);
       };
-      const groups = d.groups.map((g) =>
-        el('section', { class: 'panelc' },
-          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon(g.ic)), el('h3', {}, g.title)),
-          el('div', { class: 'stack tight' }, g.keys.map(permRow))));
+
+      // مجموعة مطوية: العنوان + عدّاد المفعّل، وتنفتح بأنيميشن
+      const groups = d.groups.map((g) => {
+        const cnt = el('span', { class: 'rmcnt' });
+        const upd = () => { cnt.textContent = `${g.keys.filter((k) => x.perms.includes(k)).length}/${g.keys.length}`; };
+        upd();
+        const chev = icon('chevron', 'chev' + (openGroups.has(g.title) ? ' up' : ''));
+        const wrap = el('div', { class: 'rmgwrap' + (openGroups.has(g.title) ? ' open' : '') },
+          el('div', { class: 'rmgin' }, el('div', { class: 'rmlist' }, g.keys.map((k) => permRow(k, upd)))));
+        const head = el('button', { type: 'button', class: 'rmghead', 'aria-expanded': String(openGroups.has(g.title)) },
+          el('span', { class: 'hbox gold' }, icon(g.ic)),
+          el('b', {}, g.title), cnt, chev);
+        head.addEventListener('click', () => {
+          const o = !openGroups.has(g.title);
+          if (o) openGroups.add(g.title); else openGroups.delete(g.title);
+          wrap.classList.toggle('open', o);
+          chev.classList.toggle('up', o);
+          head.setAttribute('aria-expanded', String(o));
+        });
+        return el('div', { class: 'rmgroup' }, head, wrap);
+      });
 
       async function save() {
         try {
@@ -12890,11 +12908,13 @@ loadCoin();
           el('div', { class: 'sep' }),
           el('label', { class: 'flabel' }, 'اسم الرتبة'), nameIn,
           el('div', { class: 'colorrow2' }, el('span', { class: 'flabel' }, 'لون الرتبة'), col),
-          el('div', { class: 'btnrow' }, chk('عرضها منفصلة بقائمة الأعضاء', 'hoist'), chk('السماح للجميع بعمل منشن لها', 'mentionable'))),
-        groups,
-        el('div', { class: 'btnrow end' },
-          !isNew ? el('button', { class: 'btn ghost danger', type: 'button', disabled: ro, onclick: del }, icon('trash'), 'حذف الرتبة') : null,
-          el('button', { class: 'btn primary', type: 'button', disabled: ro, onclick: save }, icon('save'), isNew ? 'إنشاء الرتبة' : 'حفظ التعديلات')));
+          el('div', { class: 'btnrow' }, chk('عرضها منفصلة بقائمة الأعضاء', 'hoist'), chk('السماح للجميع بعمل منشن لها', 'mentionable')),
+          el('div', { class: 'sep' }),
+          el('div', { class: 'rowbar' }, el('h3', {}, 'الصلاحيات'), el('small', { class: 'muted' }, 'اضغط على المجموعة لفتحها')),
+          el('div', { class: 'stack tight' }, groups),
+          el('div', { class: 'btnrow end' },
+            !isNew ? el('button', { class: 'btn ghost danger', type: 'button', disabled: ro, onclick: del }, icon('trash'), 'حذف الرتبة') : null,
+            el('button', { class: 'btn primary', type: 'button', disabled: ro, onclick: save }, icon('save'), isNew ? 'إنشاء الرتبة' : 'حفظ التعديلات'))));
     }
 
     function build() {
@@ -14671,7 +14691,7 @@ const getLists = async () => {
       { id: 'welcome', label: 'الترحيب والمغادرة', ic: 'userplus', href: `${base}/welcome` },
       { id: 'autoroles', label: 'الرتب التلقائية', ic: 'userplus', href: `${base}/autoroles` },
       { id: 'rolepanels', label: 'الرتب القابلة للأخذ', ic: 'tag', href: `${base}/rolepanels` },
-            { id: 'rolesmgr', label: 'إدارة الرتب', ic: 'shield', href: `${base}/rolesmgr` },
+            { id: 'rolesmgr', label: 'إدارة الرتب', ic: 'shield', href: `${base}/rolesmgr`, badge: 'جديد' },
       { id: 'autoreply', label: 'الرد التلقائي', ic: 'chat', href: `${base}/autoreply` },
       { id: 'autoline', label: 'الخط التلقائي', ic: 'image', href: `${base}/autoline` },
       { id: 'autoreact', label: 'التفاعل التلقائي', ic: 'smileplus', href: `${base}/autoreact` },
@@ -17109,6 +17129,10 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .sbbtns .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 ::selection { background: #fff; color: #000; }
 ::-moz-selection { background: #fff; color: #000; }
+/* شارة جديد */
+.mitem .badge { background: #fff; color: #000; border-color: #fff; font-weight: 800; font-size: .7rem; padding: 2px 10px; animation: newpulse 2s ease-in-out infinite; }
+@keyframes newpulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255,255,255,.5); } 50% { box-shadow: 0 0 0 6px rgba(255,255,255,0); } }
+@media (prefers-reduced-motion: reduce) { .mitem .badge { animation: none; } }
 /* ===== إدارة الرتب ===== */
 .rmgrid { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 18px; align-items: start; }
 .rmside { position: sticky; top: 90px; max-height: calc(100vh - 110px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2a2b33 transparent; }
@@ -17132,6 +17156,24 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .rmdesc { color: #9aa0ae; line-height: 1.8; font-weight: 600; }
 .mbadge.dng { color: #f87171; border-color: rgba(239,68,68,.4); background: rgba(239,68,68,.1); }
 @media (max-width: 860px) { .rmgrid { grid-template-columns: 1fr; } .rmside { position: static; max-height: none; } }
+/* ===== مجموعات الصلاحيات المطوية ===== */
+.rmgroup { background: #09090c; border: 1px solid #17181e; border-radius: 18px; overflow: hidden; transition: border-color .2s ease; }
+.rmgroup:hover { border-color: rgba(255,255,255,.3); }
+.rmghead { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; background: none; border: 0; color: #fff; font: 800 1rem var(--font); cursor: pointer; text-align: start; }
+.rmghead b { flex: 1; }
+.rmghead .chev { width: 20px; height: 20px; color: #8f94a3; transition: transform .3s ease; flex: none; }
+.rmghead .chev.up { transform: rotate(180deg); color: #fff; }
+.rmghead:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.rmcnt { font: 800 .75rem ui-monospace, Consolas, monospace; padding: 3px 10px; border-radius: 8px; background: #17181d; border: 1px solid #2a2b33; color: #fff; }
+.rmgwrap { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .35s ease; }
+.rmgwrap.open { grid-template-rows: 1fr; }
+.rmgin { overflow: hidden; min-height: 0; }
+.rmlist { display: grid; gap: 8px; padding: 4px 12px 14px; max-height: 420px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2a2b33 transparent; }
+.rmperm { padding: 12px 14px; background: #0e0e12; }
+.rmen { font: 800 .95rem ui-monospace, Consolas, monospace; letter-spacing: .3px; color: #fff; }
+.rmar { color: #d4d4d8; font-weight: 800; font-size: .9rem; }
+.rmdesc { font-size: .8rem; }
+@media (prefers-reduced-motion: reduce) { .rmgwrap, .rmghead .chev { transition: none; } }
 `;
 
 
