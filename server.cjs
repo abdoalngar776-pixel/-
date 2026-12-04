@@ -964,7 +964,7 @@ const CL_SEC = {
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
   autoline: 'الخط التلقائي', autoreact: 'التفاعل التلقائي', autotops: 'نظام التوبات', levels: 'نظام المستويات', embeds: 'إيمبد',
   vent: 'نظام الفضفضة', chsync: 'تنظيم القنوات', tempvoice: 'الروم المؤقت', tickets: 'التذاكر', tkshort: 'اختصارات التذاكر',
-  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',
+  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب',
 };
 const CL_SKIP = new Set(['upload', 'embimg', 'test', 'bg']);
 app.use('/api/guild/:id', (req, res, next) => {
@@ -5707,7 +5707,137 @@ function rpReaction(add) {
       if (a && guild) await rpToggle(guild, u.id, a.roleId, add ? 'add' : 'remove');
     } catch (_) {}
   };
+}// ===================== إدارة الرتب (Roles Manager) =====================
+const RM_PERMS = {
+  Administrator: ['أدمن (Administrator)', 'صلاحية كاملة: تتجاوز كل الصلاحيات الأخرى وكل قيود الرومات. خطيرة جداً.'],
+  ManageGuild: ['إدارة السيرفر', 'تغيير اسم السيرفر وأيقونته وإدارة الدعوات والبوتات.'],
+  ManageRoles: ['إدارة الرتب', 'إنشاء وتعديل وحذف الرتب الأقل من رتبته، وإعطاء وسحبها.'],
+  ManageChannels: ['إدارة الرومات', 'إنشاء وتعديل وحذف الرومات والكاتيجوريات.'],
+  KickMembers: ['طرد الأعضاء', 'طرد أي عضو من السيرفر (يقدر يرجع بدعوة).'],
+  BanMembers: ['حظر الأعضاء', 'حظر عضو نهائياً من دخول السيرفر وفك الحظر عنه.'],
+  ModerateMembers: ['تايم أوت', 'إسكات عضو مؤقتاً (منع الكتابة والكلام) لمدة محددة.'],
+  ManageNicknames: ['إدارة الألقاب', 'تغيير لقب أي عضو داخل السيرفر.'],
+  ManageMessages: ['إدارة الرسائل', 'حذف رسائل الآخرين وتثبيتها.'],
+  ManageWebhooks: ['إدارة الويب هوك', 'إنشاء وتعديل وحذف الـ Webhooks.'],
+  ManageGuildExpressions: ['إدارة الإيموجي والستيكرز', 'إضافة وحذف الإيموجي والستيكرز والأصوات.'],
+  ViewAuditLog: ['عرض سجل التدقيق', 'رؤية سجل كل الإجراءات الإدارية بالسيرفر.'],
+  MentionEveryone: ['منشن الجميع', 'استخدام @everyone و @here وكل الرتب.'],
+  ViewChannel: ['رؤية الرومات', 'رؤية الرومات وقراءة محتواها.'],
+  SendMessages: ['إرسال الرسائل', 'الكتابة بالرومات النصية.'],
+  EmbedLinks: ['تضمين الروابط', 'ظهور معاينة الروابط كإيمبد.'],
+  AttachFiles: ['إرفاق الملفات', 'رفع الصور والملفات.'],
+  AddReactions: ['إضافة تفاعلات', 'إضافة إيموجي (رياكشن) على الرسائل.'],
+  ReadMessageHistory: ['قراءة سجل الرسائل', 'رؤية الرسائل القديمة بالروم.'],
+  UseExternalEmojis: ['إيموجي خارجي', 'استخدام إيموجي من سيرفرات ثانية.'],
+  CreateInstantInvite: ['إنشاء دعوة', 'إنشاء روابط دعوة للسيرفر.'],
+  ChangeNickname: ['تغيير لقبه', 'تغيير العضو للقبه هو بنفسه.'],
+  Connect: ['دخول الرومات الصوتية', 'الدخول للرومات الصوتية.'],
+  Speak: ['التحدث', 'التكلم بالرومات الصوتية.'],
+  Stream: ['بث / فيديو', 'فتح الكاميرا ومشاركة الشاشة.'],
+  MuteMembers: ['ميوت صوتي للأعضاء', 'كتم أي عضو بالرومات الصوتية.'],
+  DeafenMembers: ['ديفن للأعضاء', 'منع أي عضو من سماع الصوت.'],
+  MoveMembers: ['نقل الأعضاء صوتياً', 'سحب ونقل الأعضاء بين الرومات الصوتية.'],
+  PrioritySpeaker: ['أولوية التحدث', 'خفض صوت الباقين عند كلامه.'],
+};
+const RM_GROUPS = [
+  ['الصلاحيات الإدارية', 'shield', ['Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels', 'ManageWebhooks', 'ManageGuildExpressions', 'ViewAuditLog']],
+  ['صلاحيات العقوبات', 'ban', ['KickMembers', 'BanMembers', 'ModerateMembers', 'ManageNicknames', 'ManageMessages']],
+  ['صلاحيات عامة', 'chat', ['ViewChannel', 'SendMessages', 'EmbedLinks', 'AttachFiles', 'AddReactions', 'ReadMessageHistory', 'UseExternalEmojis', 'MentionEveryone', 'CreateInstantInvite', 'ChangeNickname']],
+  ['صلاحيات صوتية', 'mic', ['Connect', 'Speak', 'Stream', 'MuteMembers', 'DeafenMembers', 'MoveMembers', 'PrioritySpeaker']],
+];
+const RM_HEX = /^#[0-9a-f]{6}$/i;
+
+// يتأكد إن المستخدم + البوت فوق الرتبة. يرجّع { role, err }
+function rmGuard(info, req, role) {
+  const cg = client.guilds.cache.get(info.id);
+  const me = cg.members.me;
+  if (!role || role.id === cg.id || role.managed) return { err: 'role_locked' };
+  if (!me || role.position >= me.roles.highest.position) return { err: 'role_above_bot' };
+  if (!info.owner) {
+    const mem = cg.members.cache.get(req.session.user.id);
+    if (!mem || role.position >= mem.roles.highest.position) return { err: 'role_above_you' };
+  }
+  return { role };
 }
+function rmView(r, me, meMem, isOwner) {
+  return {
+    id: r.id, name: r.name, color: r.color ? '#' + r.color.toString(16).padStart(6, '0') : '#99aab5',
+    position: r.position, hoist: r.hoist, mentionable: r.mentionable, members: r.members.size,
+    managed: r.managed, everyone: r.id === r.guild.id,
+    perms: Object.keys(RM_PERMS).filter((p) => r.permissions.has(PermissionFlagsBits[p], false)),
+    editable: !r.managed && r.id !== r.guild.id && !!me && r.position < me.roles.highest.position && (isOwner || (meMem && r.position < meMem.roles.highest.position)),
+  };
+}
+
+app.get('/api/guild/:id/rolesmgr', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  await cg.members.fetch().catch(() => {});
+  const me = cg.members.me, meMem = cg.members.cache.get(req.session.user.id);
+  const roles = [...cg.roles.cache.values()].sort((a, b) => b.position - a.position).map((r) => rmView(r, me, meMem, info.owner));
+  res.json({
+    canManage: info.canManage,
+    groups: RM_GROUPS.map(([title, ic, keys]) => ({ title, ic, keys })),
+    perms: Object.fromEntries(Object.entries(RM_PERMS).map(([k, [t, d]]) => [k, { title: t, desc: d }])),
+    roles,
+  });
+}));
+
+function rmCleanBody(b, isNew) {
+  const out = {};
+  if (isNew || 'name' in b) {
+    const n = String(b.name == null ? '' : b.name).trim();
+    if (!n || n.length > 100) throw codeErr('bad_name');
+    out.name = n;
+  }
+  if ('color' in b) { if (!RM_HEX.test(String(b.color))) throw codeErr('bad_value'); out.color = parseInt(b.color.slice(1), 16); }
+  if ('hoist' in b) out.hoist = b.hoist === true;
+  if ('mentionable' in b) out.mentionable = b.mentionable === true;
+  if ('perms' in b) {
+    if (!Array.isArray(b.perms) || !b.perms.every((p) => has(RM_PERMS, p))) throw codeErr('bad_value');
+    out.permissions = [...new Set(b.perms)].reduce((a, p) => a | PermissionFlagsBits[p], 0n);
+  }
+  return out;
+}
+
+app.post('/api/guild/:id/rolesmgr', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  if (cg.roles.cache.size >= 250) return res.status(400).json({ error: 'limit_reached' });
+  let d;
+  try { d = rmCleanBody(req.body || {}, true); } catch (e) { if (e.code) return res.status(400).json({ error: e.code }); throw e; }
+  // ما نسمح تعطي صلاحيات ما عند البوت نفسه
+  try {
+    const r = await cg.roles.create({ ...d, reason: 'OPS: roles manager by ' + req.session.user.username });
+    res.json({ ok: true, id: r.id });
+  } catch (e) { res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
+}));
+
+app.patch('/api/guild/:id/rolesmgr/:rid', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const g = rmGuard(info, req, cg.roles.cache.get(req.params.rid));
+  if (g.err) return res.status(403).json({ error: g.err });
+  let d;
+  try { d = rmCleanBody(req.body || {}, false); } catch (e) { if (e.code) return res.status(400).json({ error: e.code }); throw e; }
+  if (!Object.keys(d).length) return res.status(400).json({ error: 'nothing_to_update' });
+  // غير المالك ما يقدر يعطي صلاحية هو نفسه ما عنده
+  if (d.permissions !== undefined && !info.owner) {
+    const mem = cg.members.cache.get(req.session.user.id);
+    if (!mem || (d.permissions & ~mem.permissions.bitfield) !== 0n) return res.status(403).json({ error: 'perm_above_you' });
+  }
+  try { await g.role.edit({ ...d, reason: 'OPS: roles manager by ' + req.session.user.username }); res.json({ ok: true }); }
+  catch (e) { res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
+}));
+
+app.delete('/api/guild/:id/rolesmgr/:rid', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const g = rmGuard(info, req, cg.roles.cache.get(req.params.rid));
+  if (g.err) return res.status(403).json({ error: g.err });
+  try { await g.role.delete('OPS: roles manager by ' + req.session.user.username); res.json({ ok: true }); }
+  catch (e) { res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
+}));
 // ===================== نظام المستويات =====================
 const LVL_DEF_MSG = '[user]، مبروك! وصلت إلى المستوى [level] 🎉';
 const lvlCfg = (gid) => {
@@ -12639,6 +12769,159 @@ loadCoin();
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
+  }    // =====================  إدارة الرتب  =====================
+  Object.assign(ERRS, {
+    role_locked: 'هذي الرتبة محمية (رتبة بوت أو @everyone) وما بتتعدل.',
+    role_above_bot: 'رتبة البوت لازم تكون أعلى من هذي الرتبة. اسحب رتبة البوت لفوق من إعدادات السيرفر.',
+    role_above_you: 'هذي الرتبة أعلى من رتبتك أو مثلها، ما بتقدر تتحكم فيها.',
+    perm_above_you: 'ما بتقدر تعطي صلاحية انت نفسك ما عندك.',
+  });
+  const RM_DANGER = ['Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels', 'BanMembers', 'KickMembers', 'ManageWebhooks'];
+
+  function pageRolesMgr(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    let d = null, q = '', cur = null, draft = null, baseDraft = null;
+    const list = el('div', { class: 'stack' });
+    const edBox = el('div', {});
+    const dirty = () => !!draft && JSON.stringify(draft) !== JSON.stringify(baseDraft);
+    const touch = () => { window.onbeforeunload = dirty() ? () => true : null; };
+
+    async function load(keep) {
+      try { d = await api(`/api/guild/${gid}/rolesmgr`); } catch (e) { put(box, errorBox(() => load())); return; }
+      if (keep) { const x = d.roles.find((z) => z.id === keep); if (x) openRole(x, true); else { cur = null; draft = null; } }
+      build();
+    }
+    function openRole(x, force) {
+      if (!force && dirty() && !confirm('في تغييرات غير محفوظة، تتجاهلها؟')) return;
+      cur = x;
+      draft = x ? { name: x.name, color: x.color, hoist: x.hoist, mentionable: x.mentionable, perms: [...x.perms] } : { name: 'رتبة جديدة', color: '#ffffff', hoist: false, mentionable: false, perms: ['ViewChannel', 'SendMessages', 'ReadMessageHistory'] };
+      baseDraft = clone(draft);
+      touch(); drawList(); drawEditor();
+    }
+
+    function drawList() {
+      const t = q.trim().toLowerCase();
+      const rows = d.roles.filter((x) => !t || x.name.toLowerCase().includes(t));
+      put(list, rows.length ? rows.map((x) =>
+        el('div', {
+          class: 'rmrow' + (cur && cur.id === x.id ? ' on' : ''), role: 'button', tabindex: '0',
+          onclick: () => openRole(x),
+          onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRole(x); } },
+        },
+          el('i', { class: 'rmdot', style: 'background:' + x.color }),
+          el('div', { class: 'rminfo' },
+            el('b', {}, x.everyone ? '@everyone' : x.name),
+            el('small', { class: 'muted' }, `${NF(x.members)} عضو · ${x.perms.length} صلاحية`)),
+          x.perms.includes('Administrator') ? el('span', { class: 'mbadge' }, 'أدمن') : null,
+          x.managed ? el('span', { class: 'mbadge' }, 'بوت') : (!x.editable ? icon('lock', 'rmlock') : null)))
+        : el('div', { class: 'empty' }, 'ما في رتب مطابقة.'));
+    }
+
+    function drawEditor() {
+      if (!cur && !draft) { put(edBox, el('div', { class: 'empty boxed' }, icon('tag'), el('p', {}, 'اختر رتبة من القائمة، أو اضغط «إنشاء رتبة جديدة»'))); return; }
+      const isNew = !cur;
+      const ro = !d.canManage || (!isNew && !cur.editable);
+      const x = draft;
+
+      const nameIn = el('input', { class: 'inp', type: 'text', maxlength: 100, disabled: ro, 'aria-label': 'اسم الرتبة' });
+      nameIn.value = x.name;
+      nameIn.addEventListener('input', () => { x.name = nameIn.value; touch(); });
+      const col = el('input', { type: 'color', class: 'colorin big', value: x.color, disabled: ro, 'aria-label': 'لون الرتبة' });
+      col.addEventListener('input', () => { x.color = col.value; touch(); });
+      const chk = (label, key) => {
+        const c = el('input', { type: 'checkbox', disabled: ro });
+        c.checked = !!x[key];
+        c.addEventListener('change', () => { x[key] = c.checked; touch(); });
+        return el('label', { class: 'chk' }, c, label);
+      };
+
+      const permRow = (k) => {
+        const p = d.perms[k], danger = RM_DANGER.includes(k);
+        const sw = toggle(x.perms.includes(k), (v) => {
+          if (v) { if (!x.perms.includes(k)) x.perms.push(k); } else x.perms = x.perms.filter((z) => z !== k);
+          touch();
+        }, ro);
+        sw.classList.add(danger ? 't-red' : 'green');
+        return el('div', { class: 'rmperm' + (danger ? ' danger' : '') },
+          el('div', { class: 'rmpt' },
+            el('b', {}, p.title, danger ? el('span', { class: 'mbadge dng' }, 'حساسة') : null),
+            el('small', { class: 'rmdesc' }, p.desc)),
+          sw);
+      };
+      const groups = d.groups.map((g) =>
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon(g.ic)), el('h3', {}, g.title)),
+          el('div', { class: 'stack tight' }, g.keys.map(permRow))));
+
+      async function save() {
+        try {
+          if (isNew) {
+            const j = await apiSend('POST', `/api/guild/${gid}/rolesmgr`, x);
+            fl.show('تم إنشاء الرتبة ✅');
+            baseDraft = clone(x); touch();
+            await load(j.id);
+          } else {
+            await apiSend('PATCH', `/api/guild/${gid}/rolesmgr/${cur.id}`, x);
+            fl.show('تم حفظ التعديلات ✅');
+            baseDraft = clone(x); touch();
+            await load(cur.id);
+          }
+        } catch (e) { fl.show(errText(e), false); }
+      }
+      async function del() {
+        const yes = await confirmModal({ title: 'حذف الرتبة', text: `سيتم حذف رتبة «${cur.name}» نهائياً من كل الأعضاء (${NF(cur.members)} عضو). هل أنت متأكد؟`, okText: 'حذف', cancelText: 'إلغاء' });
+        if (!yes) return;
+        try {
+          await apiSend('DELETE', `/api/guild/${gid}/rolesmgr/${cur.id}`);
+          fl.show('تم حذف الرتبة');
+          cur = null; draft = null; baseDraft = null; touch();
+          await load();
+        } catch (e) { fl.show(errText(e), false); }
+      }
+
+      put(edBox,
+        el('section', { class: 'panelc edpanel' },
+          el('div', { class: 'trow' },
+            el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('tag')), el('h2', {}, isNew ? 'إنشاء رتبة جديدة' : 'تعديل: ' + (cur.everyone ? '@everyone' : cur.name))),
+            el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'إغلاق', onclick: () => { if (dirty() && !confirm('في تغييرات غير محفوظة، إغلاق؟')) return; cur = null; draft = null; touch(); drawList(); drawEditor(); } }, icon('close'))),
+          !isNew && !cur.editable ? el('div', { class: 'notice show' }, cur.managed ? 'هذي رتبة بوت (Managed) وما بتتعدل.' : 'ما بتقدر تعدل هذي الرتبة: لازم رتبة البوت ورتبتك يكونوا أعلى منها.') : null,
+          el('div', { class: 'sep' }),
+          el('label', { class: 'flabel' }, 'اسم الرتبة'), nameIn,
+          el('div', { class: 'colorrow2' }, el('span', { class: 'flabel' }, 'لون الرتبة'), col),
+          el('div', { class: 'btnrow' }, chk('عرضها منفصلة بقائمة الأعضاء', 'hoist'), chk('السماح للجميع بعمل منشن لها', 'mentionable'))),
+        groups,
+        el('div', { class: 'btnrow end' },
+          !isNew ? el('button', { class: 'btn ghost danger', type: 'button', disabled: ro, onclick: del }, icon('trash'), 'حذف الرتبة') : null,
+          el('button', { class: 'btn primary', type: 'button', disabled: ro, onclick: save }, icon('save'), isNew ? 'إنشاء الرتبة' : 'حفظ التعديلات')));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const search = el('input', { class: 'inp', type: 'search', placeholder: 'بحث عن رتبة...', 'aria-label': 'بحث' });
+      search.value = q;
+      search.addEventListener('input', () => { q = search.value; drawList(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'ROLES MANAGER'),
+        el('h1', { class: 'greet' }, '🛡️ إدارة الرتب'),
+        el('p', { class: 'lead' }, 'شوف كل رتب السيرفر، أنشئ رتب جديدة، عدّل صلاحياتها أو احذفها. تحت كل صلاحية شرح بسيط لوظيفتها.'),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل الرتب.') : null,
+        el('div', { class: 'notice show' }, 'لازم رتبة البوت تكون أعلى من الرتبة اللي بدك تعدلها، وما بتقدر تعطي صلاحية انت ما عندك (إلا لو مالك السيرفر).'),
+        el('div', { class: 'rmgrid' },
+          el('section', { class: 'panelc rmside' },
+            el('button', { class: 'btn primary small wide', type: 'button', disabled: ro, onclick: () => openRole(null) }, icon('plus'), 'إنشاء رتبة جديدة'),
+            el('label', { class: 'sbox' }, icon('search'), search),
+            el('small', { class: 'muted' }, `${NF(d.roles.length)} رتبة`),
+            list),
+          edBox));
+      drawList(); drawEditor();
+    }
+
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
   }
     // =====================  نظام المستويات  =====================
   Object.assign(ICONS, { trend: '<path d="M3 17l6-6 4 4 8-8M15 7h6v6"/>' });
@@ -14388,6 +14671,7 @@ const getLists = async () => {
       { id: 'welcome', label: 'الترحيب والمغادرة', ic: 'userplus', href: `${base}/welcome` },
       { id: 'autoroles', label: 'الرتب التلقائية', ic: 'userplus', href: `${base}/autoroles` },
       { id: 'rolepanels', label: 'الرتب القابلة للأخذ', ic: 'tag', href: `${base}/rolepanels` },
+            { id: 'rolesmgr', label: 'إدارة الرتب', ic: 'shield', href: `${base}/rolesmgr` },
       { id: 'autoreply', label: 'الرد التلقائي', ic: 'chat', href: `${base}/autoreply` },
       { id: 'autoline', label: 'الخط التلقائي', ic: 'image', href: `${base}/autoline` },
       { id: 'autoreact', label: 'التفاعل التلقائي', ic: 'smileplus', href: `${base}/autoreact` },
@@ -15113,7 +15397,7 @@ const getLists = async () => {
             case 'images': return pageImages(r);
       case 'welcome': return pageWelcome(r);
       case 'levels': return pageLevels(r);
-      case 'rolepanels': return pageRolePanels(r);
+      case 'rolesmgr': return pageRolesMgr(r);      case 'rolepanels': return pageRolePanels(r);
       case 'autoroles': return pageAutoRoles(r);
       case 'autoreply': return pageAutoReply(r);
       case 'embeds': return pageEmbeds(r);
@@ -16825,6 +17109,29 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .sbbtns .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 ::selection { background: #fff; color: #000; }
 ::-moz-selection { background: #fff; color: #000; }
+/* ===== إدارة الرتب ===== */
+.rmgrid { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.rmside { position: sticky; top: 90px; max-height: calc(100vh - 110px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2a2b33 transparent; }
+.rmside > .stack { max-height: 52vh; overflow-y: auto; scrollbar-width: none; }
+.rmside > .stack::-webkit-scrollbar { display: none; }
+.rmrow { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px; background: #0e0e12; border: 1px solid #14151b; cursor: pointer; transition: transform .18s ease, border-color .18s ease, background .18s ease; }
+.rmrow:hover { border-color: rgba(255,255,255,.4); transform: translateX(-3px); }
+.rmrow.on { background: #fff; border-color: #fff; color: #000; }
+.rmrow.on .muted, .rmrow.on small { color: #3f3f46; }
+.rmrow:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.rmdot { width: 16px; height: 16px; border-radius: 50%; flex: none; border: 2px solid rgba(255,255,255,.35); }
+.rmrow.on .rmdot { border-color: #000; }
+.rminfo { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.rminfo b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rmlock { width: 16px; height: 16px; color: #8f94a3; flex: none; }
+.rmperm { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 16px; background: #09090c; border: 1px solid #17181e; transition: border-color .18s ease; }
+.rmperm:hover { border-color: rgba(255,255,255,.3); }
+.rmperm.danger { border-color: rgba(239,68,68,.25); }
+.rmpt { display: grid; gap: 4px; min-width: 0; }
+.rmpt b { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 1rem; }
+.rmdesc { color: #9aa0ae; line-height: 1.8; font-weight: 600; }
+.mbadge.dng { color: #f87171; border-color: rgba(239,68,68,.4); background: rgba(239,68,68,.1); }
+@media (max-width: 860px) { .rmgrid { grid-template-columns: 1fr; } .rmside { position: static; max-height: none; } }
 `;
 
 
