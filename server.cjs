@@ -12783,7 +12783,7 @@ loadCoin();
     const fl = flasher();
     let d = null, q = '', cur = null, draft = null, baseDraft = null;
     const list = el('div', { class: 'stack' });
-    const edBox = el('div', {});
+    const edBox = el('div', { class: 'rm-inline' });
     const dirty = () => !!draft && JSON.stringify(draft) !== JSON.stringify(baseDraft);
     const touch = () => { window.onbeforeunload = dirty() ? () => true : null; };
 
@@ -12798,24 +12798,29 @@ loadCoin();
       draft = x ? { name: x.name, color: x.color, hoist: x.hoist, mentionable: x.mentionable, perms: [...x.perms] } : { name: 'رتبة جديدة', color: '#ffffff', hoist: false, mentionable: false, perms: ['ViewChannel', 'SendMessages', 'ReadMessageHistory'] };
       baseDraft = clone(draft);
       touch(); drawList(); drawEditor();
+      setTimeout(() => { const on = list.querySelector('.rmrow.on') || edBox; if (on && on.scrollIntoView) on.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 60);
     }
 
     function drawList() {
       const t = q.trim().toLowerCase();
       const rows = d.roles.filter((x) => !t || x.name.toLowerCase().includes(t));
-      put(list, rows.length ? rows.map((x) =>
-        el('div', {
+      const out = [];
+      for (const x of rows) {
+        out.push(el('div', {
           class: 'rmrow' + (cur && cur.id === x.id ? ' on' : ''), role: 'button', tabindex: '0',
-          onclick: () => openRole(x),
-          onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRole(x); } },
+          onclick: () => { if (cur && cur.id === x.id) { if (dirty() && !confirm('في تغييرات غير محفوظة، إغلاق؟')) return; cur = null; draft = null; touch(); drawList(); drawEditor(); return; } openRole(x); },
+          onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click(); } },
         },
           el('i', { class: 'rmdot', style: 'background:' + x.color }),
           el('div', { class: 'rminfo' },
             el('b', {}, x.everyone ? '@everyone' : x.name),
             el('small', { class: 'muted' }, `${NF(x.members)} عضو · ${x.perms.length} صلاحية`)),
           x.perms.includes('Administrator') ? el('span', { class: 'mbadge' }, 'أدمن') : null,
-          x.managed ? el('span', { class: 'mbadge' }, 'بوت') : (!x.editable ? icon('lock', 'rmlock') : null)))
-        : el('div', { class: 'empty' }, 'ما في رتب مطابقة.'));
+          x.managed ? el('span', { class: 'mbadge' }, 'بوت') : (!x.editable ? icon('lock', 'rmlock') : null)));
+        if (cur && cur.id === x.id) out.push(edBox);
+      }
+      if (!cur && draft) out.unshift(edBox);   // رتبة جديدة: المحرر يطلع فوق
+      put(list, out.length ? out : el('div', { class: 'empty' }, 'ما في رتب مطابقة.'));
     }
 
     const openGroups = new Set();
@@ -12934,8 +12939,7 @@ loadCoin();
             el('button', { class: 'btn primary small wide', type: 'button', disabled: ro, onclick: () => openRole(null) }, icon('plus'), 'إنشاء رتبة جديدة'),
             el('label', { class: 'sbox' }, icon('search'), search),
             el('small', { class: 'muted' }, `${NF(d.roles.length)} رتبة`),
-            list),
-          edBox));
+            list)));
       drawList(); drawEditor();
     }
 
@@ -17174,6 +17178,14 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .rmar { color: #d4d4d8; font-weight: 800; font-size: .9rem; }
 .rmdesc { font-size: .8rem; }
 @media (prefers-reduced-motion: reduce) { .rmgwrap, .rmghead .chev { transition: none; } }
+/* ===== المحرر inline تحت الرتبة ===== */
+.rmgrid { grid-template-columns: 1fr !important; }
+.rmside { position: static !important; max-height: none !important; overflow: visible !important; }
+.rmside > .stack { max-height: none !important; overflow: visible !important; }
+.rm-inline { margin: -4px 0 6px; animation: rmopen .28s ease; }
+.rm-inline .edpanel { border-color: #fff; border-top-left-radius: 8px; border-top-right-radius: 8px; }
+@keyframes rmopen { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .rm-inline { animation: none; } }
 `;
 
 
