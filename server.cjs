@@ -12823,7 +12823,7 @@ loadCoin();
       put(list, out.length ? out : el('div', { class: 'empty' }, 'ما في رتب مطابقة.'));
     }
 
-    const openGroups = new Set();
+    const openGroups = new Set(['الصلاحيات الإدارية']);
     function drawEditor() {
       if (!cur && !draft) { put(edBox, el('div', { class: 'empty boxed' }, icon('tag'), el('p', {}, 'اختر رتبة من القائمة، أو اضغط «إنشاء رتبة جديدة»'))); return; }
       const isNew = !cur;
@@ -12907,12 +12907,13 @@ loadCoin();
       put(edBox,
         el('section', { class: 'panelc edpanel' },
           el('div', { class: 'trow' },
-            el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('tag')), el('h2', {}, isNew ? 'إنشاء رتبة جديدة' : 'تعديل: ' + (cur.everyone ? '@everyone' : cur.name))),
+            el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('tag')), el('h2', {}, isNew ? 'إنشاء رتبة جديدة' : 'تعديل: ', isNew ? null : el('bdi', {}, cur.everyone ? '@everyone' : cur.name))),
             el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'إغلاق', onclick: () => { if (dirty() && !confirm('في تغييرات غير محفوظة، إغلاق؟')) return; cur = null; draft = null; touch(); drawList(); drawEditor(); } }, icon('close'))),
-          !isNew && !cur.editable ? el('div', { class: 'notice show' }, cur.managed ? 'هذي رتبة بوت (Managed) وما بتتعدل.' : 'ما بتقدر تعدل هذي الرتبة: لازم رتبة البوت ورتبتك يكونوا أعلى منها.') : null,
+          !isNew && !cur.editable ? el('div', { class: 'notice show' }, cur.managed ? '🔒 رتبة بوت (Managed): للعرض فقط.' : '🔒 للعرض فقط: لازم رتبة البوت ورتبتك فوقها.') : null,
           el('div', { class: 'sep' }),
-          el('label', { class: 'flabel' }, 'اسم الرتبة'), nameIn,
-          el('div', { class: 'colorrow2' }, el('span', { class: 'flabel' }, 'لون الرتبة'), col),
+          el('div', { class: 'rmtop' },
+            el('div', { class: 'stack tight' }, el('label', { class: 'flabel' }, 'اسم الرتبة'), nameIn),
+            el('div', { class: 'stack tight' }, el('label', { class: 'flabel' }, 'اللون'), col)),
           el('div', { class: 'btnrow' }, chk('عرضها منفصلة بقائمة الأعضاء', 'hoist'), chk('السماح للجميع بعمل منشن لها', 'mentionable')),
           el('div', { class: 'sep' }),
           el('div', { class: 'rowbar' }, el('h3', {}, 'الصلاحيات'), el('small', { class: 'muted' }, 'اضغط على المجموعة لفتحها')),
@@ -17179,11 +17180,36 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .rmdesc { font-size: .8rem; }
 @media (prefers-reduced-motion: reduce) { .rmgwrap, .rmghead .chev { transition: none; } }
 /* ===== المحرر inline تحت الرتبة ===== */
+/* ===== المحرر inline تحت الرتبة (مضغوط واحترافي) ===== */
 .rmgrid { grid-template-columns: 1fr !important; }
 .rmside { position: static !important; max-height: none !important; overflow: visible !important; }
 .rmside > .stack { max-height: none !important; overflow: visible !important; }
 .rm-inline { margin: -4px 0 6px; animation: rmopen .28s ease; }
-.rm-inline .edpanel { border-color: #fff; border-top-left-radius: 8px; border-top-right-radius: 8px; }
+.rm-inline .edpanel { border-color: rgba(255,255,255,.55); padding: 16px; gap: 12px; }
+.rm-inline .edpanel h2 { font-size: 1.05rem; direction: ltr; unicode-bidi: plaintext; }
+.rm-inline .edpanel .phd { gap: 10px; }
+.rm-inline .edpanel .hbox { width: 36px; height: 36px; border-radius: 11px; }
+.rm-inline .edpanel .notice { padding: 8px 12px; font-size: .85rem; }
+.rm-inline .edpanel .inp { padding: 10px 14px; }
+.rm-inline .colorin.big { width: 42px; height: 42px; }
+/* اسم الرتبة + اللون بسطر واحد */
+.rm-inline .rmtop { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
+.rm-inline .rmtop .flabel { font-size: .8rem; }
+/* الصلاحيات: شبكة صغيرة، كل وحدة سطر واحد */
+.rm-inline .rmlist { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; padding: 4px 10px 12px; max-height: 360px; }
+.rm-inline .rmperm { padding: 8px 12px; gap: 10px; border-radius: 12px; align-items: center; }
+.rm-inline .rmpt { gap: 0; }
+.rm-inline .rmpt b { font-size: .85rem; gap: 6px; flex-wrap: nowrap; }
+.rm-inline .rmen { font-size: .8rem; }
+.rm-inline .rmar { display: none; }
+.rm-inline .rmdesc { display: none; }
+.rm-inline .rmperm .mbadge.dng { font-size: .65rem; padding: 1px 8px; }
+.rm-inline .rmperm .switch { width: 42px; height: 24px; }
+.rm-inline .rmperm .switch i { width: 18px; height: 18px; top: 2px; inset-inline-start: 2px; }
+.rm-inline .rmperm .switch.on i { inset-inline-start: 20px; }
+.rm-inline .rmghead { padding: 10px 14px; font-size: .92rem; }
+.rm-inline .rmghead .hbox { width: 30px; height: 30px; border-radius: 9px; }
+.rm-inline .rmghead .hbox .ico { width: 16px; height: 16px; }
 @keyframes rmopen { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .rm-inline { animation: none; } }
 `;
