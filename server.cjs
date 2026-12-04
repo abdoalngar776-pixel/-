@@ -5746,6 +5746,44 @@ const RM_GROUPS = [
   ['صلاحيات صوتية', 'mic', ['Connect', 'Speak', 'Stream', 'MuteMembers', 'DeafenMembers', 'MoveMembers', 'PrioritySpeaker']],
 ];
 const RM_HEX = /^#[0-9a-f]{6}$/i;
+// ===== كل صلاحيات ديسكورد =====
+Object.assign(RM_PERMS, {
+  ViewGuildInsights: ['عرض إحصائيات السيرفر', 'رؤية Server Insights.'],
+  CreateGuildExpressions: ['إنشاء إيموجي وستيكرز', 'رفع إيموجي وستيكرز وأصوات جديدة (بدون حذف أو تعديل الغير).'],
+  ManageEvents: ['إدارة الفعاليات', 'تعديل وحذف أي فعالية بالسيرفر.'],
+  CreateEvents: ['إنشاء الفعاليات', 'إنشاء فعاليات جديدة (بدون إدارة فعاليات الغير).'],
+  SendTTSMessages: ['إرسال رسائل TTS', 'إرسال رسائل تتحول لصوت بأمر /tts.'],
+  SendMessagesInThreads: ['الكتابة بالثريدات', 'إرسال رسائل داخل الثريدات.'],
+  CreatePublicThreads: ['إنشاء ثريدات عامة', 'إنشاء ثريدات عامة بالرومات النصية.'],
+  CreatePrivateThreads: ['إنشاء ثريدات خاصة', 'إنشاء ثريدات خاصة بالرومات النصية.'],
+  ManageThreads: ['إدارة الثريدات', 'حذف وأرشفة الثريدات وقفلها وقراءة الثريدات الخاصة.'],
+  UseExternalStickers: ['ستيكرز خارجية', 'استخدام ستيكرز من سيرفرات ثانية.'],
+  PinMessages: ['تثبيت الرسائل', 'تثبيت وإلغاء تثبيت الرسائل.'],
+  BypassSlowmode: ['تجاوز السلو مود', 'الكتابة بدون التقيد بالوضع البطيء.'],
+  SendVoiceMessages: ['إرسال رسائل صوتية', 'إرسال Voice Messages بالشات.'],
+  SendPolls: ['إنشاء استطلاعات', 'إنشاء استطلاعات رأي (Polls).'],
+  UseApplicationCommands: ['أوامر التطبيقات', 'استخدام أوامر السلاش (/) والتطبيقات.'],
+  UseExternalApps: ['تطبيقات خارجية', 'استخدام تطبيقات غير مضافة للسيرفر بحيث تظهر ردودها للجميع.'],
+  RequestToSpeak: ['طلب التحدث (Stage)', 'طلب التحدث بقنوات المنصة (Stage).'],
+  UseVAD: ['كشف الصوت التلقائي', 'التحدث بدون الضغط على زر (Voice Activity).'],
+  UseEmbeddedActivities: ['الأنشطة والألعاب', 'بدء الأنشطة والألعاب داخل الروم الصوتي.'],
+  UseSoundboard: ['لوحة الأصوات', 'تشغيل أصوات من Soundboard بالروم الصوتي.'],
+  UseExternalSounds: ['أصوات خارجية', 'استخدام أصوات Soundboard من سيرفرات ثانية.'],
+  SetVoiceChannelStatus: ['حالة الروم الصوتي', 'تغيير حالة (Status) الروم الصوتي.'],
+  ViewCreatorMonetizationAnalytics: ['إحصائيات الربح', 'رؤية تحليلات تحقيق الدخل للسيرفر.'],
+});
+RM_GROUPS.length = 0;
+RM_GROUPS.push(
+  ['صلاحيات السيرفر العامة', 'shield', ['Administrator', 'ViewChannel', 'ManageChannels', 'ManageRoles', 'ManageGuildExpressions', 'CreateGuildExpressions', 'ViewAuditLog', 'ViewGuildInsights', 'ManageWebhooks', 'ManageGuild', 'ViewCreatorMonetizationAnalytics']],
+  ['صلاحيات الأعضاء', 'users', ['CreateInstantInvite', 'ChangeNickname', 'ManageNicknames', 'KickMembers', 'BanMembers', 'ModerateMembers']],
+  ['صلاحيات الرومات النصية', 'chat', ['SendMessages', 'SendMessagesInThreads', 'CreatePublicThreads', 'CreatePrivateThreads', 'EmbedLinks', 'AttachFiles', 'AddReactions', 'UseExternalEmojis', 'UseExternalStickers', 'MentionEveryone', 'ManageMessages', 'PinMessages', 'BypassSlowmode', 'ManageThreads', 'ReadMessageHistory', 'SendTTSMessages', 'SendVoiceMessages', 'SendPolls']],
+  ['صلاحيات التطبيقات', 'bot', ['UseApplicationCommands', 'UseExternalApps']],
+  ['صلاحيات الرومات الصوتية', 'mic', ['Connect', 'Speak', 'Stream', 'UseEmbeddedActivities', 'UseSoundboard', 'UseExternalSounds', 'UseVAD', 'PrioritySpeaker', 'MuteMembers', 'DeafenMembers', 'MoveMembers', 'SetVoiceChannelStatus']],
+  ['صلاحيات المنصة والفعاليات', 'bolt', ['RequestToSpeak', 'ManageEvents', 'CreateEvents']],
+);
+// يحذف أي صلاحية مو موجودة بنسخة discord.js عندك عشان ما يكرش
+for (const k of Object.keys(RM_PERMS)) if (PermissionFlagsBits[k] === undefined) delete RM_PERMS[k];
+for (const g of RM_GROUPS) g[2] = g[2].filter((k) => Object.prototype.hasOwnProperty.call(RM_PERMS, k));
 
 // يتأكد إن المستخدم + البوت فوق الرتبة. يرجّع { role, err }
 function rmGuard(info, req, role) {
@@ -12775,7 +12813,7 @@ loadCoin();
     role_above_you: 'هذي الرتبة أعلى من رتبتك أو مثلها، ما بتقدر تتحكم فيها.',
     perm_above_you: 'ما بتقدر تعطي صلاحية انت نفسك ما عندك.',
   });
-  const RM_DANGER = ['Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels', 'BanMembers', 'KickMembers', 'ManageWebhooks'];
+  const RM_DANGER = ['Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels', 'BanMembers', 'KickMembers', 'ManageWebhooks', 'ModerateMembers', 'MentionEveryone', 'ManageMessages', 'ManageNicknames', 'ManageGuildExpressions', 'ManageThreads', 'ManageEvents', 'ViewAuditLog'];
 
   function pageRolesMgr(r) {
     const gid = r.gid;
