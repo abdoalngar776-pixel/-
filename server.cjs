@@ -15,6 +15,9 @@
 const express = require('express');
 const session = require('express-session');
 const crypto = require('crypto');
+let dv = null, pdl = null;
+try { dv = require('@discordjs/voice'); } catch (_) {}
+try { pdl = require('play-dl'); } catch (_) {}
 const fs = require('fs');
 const path = require('path');
 const { Client, GatewayIntentBits, Events, Routes, PermissionFlagsBits, EmbedBuilder, ChannelType, Partials, AuditLogEvent,
@@ -389,6 +392,8 @@ function startBot(withMembers = true) {
             client.on(Events.MessageCreate, onKickChannel);
   client.on(Events.InteractionCreate, onEmbedInteraction);
   client.on(Events.InteractionCreate, onTempVoiceInteraction);
+    client.on(Events.InteractionCreate, onNaghamInteraction);
+  client.on(Events.MessageCreate, onNaghamShortcut);
 client.on(Events.VoiceStateUpdate, onTempVoice);
   client.on(Events.VoiceStateUpdate, onGameVoice);
   client.on(Events.InteractionCreate, onGameVoiceInteraction);
@@ -6453,7 +6458,217 @@ async function onTempVoiceInteraction(i) {
       if (i.deferred || i.replied) await i.editReply({ content: t }); else await i.reply({ content: t, flags: 64 });
     } catch (_) {}
   }
+}// ===================== نغم (الموسيقى) =====================
+const NG_DEF_NAME = 'نغم';
+const ngPlayers = new Map(); // guildId -> { player, conn, queue, current, volume, loop, textCh }
+const ngCfg = (gid) => {
+  const s = (db.settings[gid] || {}).nagham || {};
+  const id = (v) => (SNOW.test(String(v || '')) ? String(v) : null);
+  return {
+    enabled: !!s.enabled,
+    panelChannel: id(s.panelChannel),
+    whName: typeof s.whName === 'string' && s.whName.trim() ? s.whName.trim().slice(0, 80) : NG_DEF_NAME,
+    whAvatar: typeof s.whAvatar === 'string' ? s.whAvatar : '',
+    panelImage: typeof s.panelImage === 'string' ? s.panelImage : '',
+    panelTitle: typeof s.panelTitle === 'string' && s.panelTitle.trim() ? s.panelTitle.slice(0, 200) : '🎵 لوحة تشغيل نغم',
+    panelColor: COLOR_RE.test(String(s.panelColor)) ? s.panelColor : '#fbbf24',
+    shortcut: typeof s.shortcut === 'string' ? s.shortcut.slice(0, 20) : 'شغل',
+    msgId: s.msgId || null, msgCh: s.msgCh || null, whId: s.whId || null, whToken: s.whToken || null,
+  };
+};
+const NG_BTNS = [
+  ['pp', '⏯️'], ['prev', '⏮️'], ['stop', '⏹️'], ['next', '⏭️'], ['queue', '📜'],
+  ['vdown', '🔉'], ['seekb', '⏪'], ['fav', '❤️'], ['seekf', '⏩'], ['vup', '🔊'],
+  ['play', '🎤'], ['loop', '🔁'], ['shuffle', '🔀'], ['leave', '🚪'],
+];
+function ngPanelBody(cfg) {
+  const img = cfg.panelImage && /^https:\/\//.test(cfg.panelImage) ? cfg.panelImage : null;
+  const btns = NG_BTNS.map(([a, e]) => ({ type: 2, style: a === 'stop' || a === 'leave' ? 4 : a === 'play' ? 3 : 2, custom_id: `ng:${a}`, emoji: { name: e } }));
+  const emb = { title: cfg.panelTitle, description: 'ادخل روم صوتي واضغط 🎤 وحط رابط الأغنية.\nالكل يتحكم من نفس اللوحة وهو داخل روم صوتي.', color: parseInt(cfg.panelColor.slice(1), 16) };
+  if (img) emb.image = { url: img };
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 5) rows.push({ type: 1, components: btns.slice(i, i + 5) });
+  return { embeds: [emb], components: rows, allowed_mentions: { parse: [] } };
 }
+// ينشئ ويب هوك بروم اللوحة (أو يحدّثه)
+async function ngEnsureWebhook(guild, cfg) {
+  const ch = guild.channels.cache.get(cfg.panelChannel);
+  if (!ch || typeof ch.createWebhook !== 'function') throw new Error('روم اللوحة غير صالح');
+  const s = S(guild.id);
+  const cur = s.nagham || {};
+  if (cur.whId && cur.whToken && cur.whCh === ch.id) {
+    try { await client.rest.patch(Routes.webhook(cur.whId, cur.whToken), { body: { name: cfg.whName } }); return; } catch (_) {}
+  }
+  const wh = await ch.createWebhook({ name: cfg.whName, avatar: cfg.whAvatar || undefined, reason: 'OPS: nagham' });
+  s.nagham = { ...cur, whId: wh.id, whToken: wh.token, whCh: ch.id };
+  dirty = true;
+}
+// رسالة بالويب هوك باسم وصورة مخصصة
+async function ngSay(guildId, content, embed) {
+  const cfg = ngCfg(guildId);
+  if (!cfg.whId || !cfg.whToken) return;
+  const body = { username: cfg.whName, content: content || undefined, embeds: embed ? [embed] : undefined, allowed_mentions: { parse: [] } };
+  if (/^https:\/\//.test(cfg.whAvatar)) body.avatar_url = cfg.whAvatar;
+  await fetch(`https://discord.com/api/v10/webhooks/${cfg.whId}/${cfg.whToken}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }).catch(() => {});
+}
+async function ngPlayNext(gid) {
+  const st = ngPlayers.get(gid);
+  if (!st) return;
+  let next;
+  if (st.loop && st.current) next = st.current;
+  else next = st.queue.shift();
+  if (!next) { st.current = null; return; }
+  st.current = next;
+  try {
+    let resource;
+    if (pdl && pdl.yt_validate(next.url) === 'video') {
+      const s = await pdl.stream(next.url);
+      resource = dv.createAudioResource(s.stream, { inputType: s.type, inlineVolume: true });
+    } else {
+      resource = dv.createAudioResource(next.url, { inlineVolume: true });
+    }
+    if (resource.volume) resource.volume.setVolume(st.volume);
+    st.resource = resource;
+    st.player.play(resource);
+    ngSay(gid, null, { color: 0xfbbf24, description: `🎵 يتم تشغيل: **${cut(next.title || next.url, 150)}**\nبطلب <@${next.by}>` });
+  } catch (e) {
+    console.error('[nagham]', e.message);
+    ngSay(gid, '⚠️ تعذر تشغيل هذا الرابط.');
+    st.current = null;
+    ngPlayNext(gid);
+  }
+}
+async function ngEnqueue(guild, member, url) {
+  if (!dv) throw new Error('مكتبة @discordjs/voice غير مثبتة.');
+  const vc = member.voice.channel;
+  if (!vc) throw new Error('لازم تكون داخل روم صوتي.');
+  if (!/^https?:\/\//i.test(url)) throw new Error('اكتب رابط صحيح.');
+  let st = ngPlayers.get(guild.id);
+  if (st && st.conn && st.channelId !== vc.id && st.current) throw new Error('البوت يشغّل بروم ثاني حالياً.');
+  if (!st) {
+    const player = dv.createAudioPlayer();
+    st = { player, queue: [], current: null, volume: 0.6, loop: false, channelId: vc.id, conn: null };
+    player.on(dv.AudioPlayerStatus.Idle, () => ngPlayNext(guild.id));
+    player.on('error', (e) => { console.error('[nagham] player', e.message); ngPlayNext(guild.id); });
+    ngPlayers.set(guild.id, st);
+  }
+  if (!st.conn || st.channelId !== vc.id) {
+    if (st.conn) try { st.conn.destroy(); } catch (_) {}
+    st.conn = dv.joinVoiceChannel({ channelId: vc.id, guildId: guild.id, adapterCreator: guild.voiceAdapterCreator, selfDeaf: true });
+    st.channelId = vc.id;
+    st.conn.subscribe(st.player);
+  }
+  let title = url;
+  try { if (pdl && pdl.yt_validate(url) === 'video') title = (await pdl.video_basic_info(url)).video_details.title; } catch (_) {}
+  st.queue.push({ url, title, by: member.id });
+  if (st.player.state.status === dv.AudioPlayerStatus.Idle && !st.current) ngPlayNext(guild.id);
+  return title;
+}
+async function onNaghamInteraction(i) {
+  try {
+    const cid = String(i.customId || '');
+    if (!i.guildId || !(cid.startsWith('ng:') || cid.startsWith('ngm:'))) return;
+    const cfg = ngCfg(i.guildId);
+    const say2 = (t) => (i.deferred || i.replied ? i.editReply({ content: t }) : i.reply({ content: t, flags: 64 }));
+    if (!cfg.enabled) return void (await say2('⚠️ نظام نغم معطل.'));
+    const member = await i.guild.members.fetch(i.user.id);
+    if (!member.voice.channel) return void (await say2('⚠️ لازم تكون داخل روم صوتي.'));
+    const st = ngPlayers.get(i.guildId);
+    if (st && st.channelId !== member.voice.channelId && cid !== 'ng:play') return void (await say2('⚠️ لازم تكون بنفس روم البوت.'));
+    const act = cid.split(':')[1];
+    if (cid.startsWith('ngm:')) {
+      await i.deferReply({ flags: 64 });
+      const title = await ngEnqueue(i.guild, member, i.fields.getTextInputValue('u').trim());
+      return void (await i.editReply({ content: `✅ تمت الإضافة: ${cut(title, 100)}` }));
+    }
+    if (act === 'play') {
+      return void (await i.showModal({ custom_id: 'ngm:p', title: 'تشغيل أغنية', components: [
+        { type: 1, components: [{ type: 4, custom_id: 'u', label: 'رابط الأغنية', style: 1, required: true, max_length: 500 }] }] }));
+    }
+    if (!st) return void (await say2('⚠️ ما في شي مشغّل.'));
+    switch (act) {
+      case 'pp': st.player.state.status === dv.AudioPlayerStatus.Paused ? st.player.unpause() : st.player.pause(); return void (await say2('⏯️ تم.'));
+      case 'next': st.player.stop(); return void (await say2('⏭️ تم التخطي.'));
+      case 'prev': return void (await say2('⏮️ ما في سجل للأغاني السابقة بعد.'));
+      case 'stop': st.queue = []; st.loop = false; st.current = null; st.player.stop(true); return void (await say2('⏹️ تم الإيقاف ومسح القائمة.'));
+      case 'vup': case 'vdown':
+        st.volume = Math.min(1.5, Math.max(0.05, st.volume + (act === 'vup' ? 0.1 : -0.1)));
+        if (st.resource && st.resource.volume) st.resource.volume.setVolume(st.volume);
+        return void (await say2(`🔊 الصوت: ${Math.round(st.volume * 100)}%`));
+      case 'loop': st.loop = !st.loop; return void (await say2(st.loop ? '🔁 تكرار مفعّل.' : '🔁 التكرار متوقف.'));
+      case 'shuffle': st.queue.sort(() => Math.random() - 0.5); return void (await say2('🔀 تم خلط القائمة.'));
+      case 'queue': return void (await say2(st.queue.length ? st.queue.slice(0, 10).map((x, n) => `${n + 1}. ${cut(x.title, 70)}`).join('\n') : 'القائمة فاضية.'));
+      case 'leave': try { st.conn.destroy(); } catch (_) {} ngPlayers.delete(i.guildId); return void (await say2('🚪 غادر البوت.'));
+      case 'fav': return void (await say2('❤️ المفضلة قيد التجهيز.'));
+      default: return void (await say2('⏩ التقديم/الترجيع قيد التجهيز.'));
+    }
+  } catch (e) {
+    try { const t = '⚠️ ' + (e.message || 'تعذر التنفيذ'); if (i.deferred || i.replied) await i.editReply({ content: t }); else await i.reply({ content: t, flags: 64 }); } catch (_) {}
+  }
+}
+// اختصار كتابي: "شغل <رابط>"
+async function onNaghamShortcut(msg) {
+  if (!msg.guildId || !msg.author || msg.author.bot || !msg.content) return;
+  const cfg = ngCfg(msg.guildId);
+  if (!cfg.enabled || !cfg.shortcut) return;
+  const [w, url] = msg.content.trim().split(/\s+/);
+  if (w.toLowerCase() !== cfg.shortcut.toLowerCase() || !url) return;
+  const m = msg.member || await msg.guild.members.fetch(msg.author.id).catch(() => null);
+  if (!m) return;
+  try { const t = await ngEnqueue(msg.guild, m, url); msg.react('✅').catch(() => {}); } catch (e) { msg.reply({ content: '⚠️ ' + e.message, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {}); }
+}
+
+app.get('/api/guild/:id/nagham', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  res.json({ canManage: info.canManage, guildPremium: isPremium(info.id), channels: textChannels(info.id), cfg: ngCfg(info.id), voiceLib: !!dv });
+}));
+app.put('/api/guild/:id/nagham', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = (req.body || {}).cfg;
+  if (!b || typeof b !== 'object') return res.status(400).json({ error: 'bad_value' });
+  const chans = new Set(textChannels(info.id).map((c) => c.id));
+  const cur = ngCfg(info.id);
+  const pc = b.panelChannel ? String(b.panelChannel) : null;
+  if (pc && !chans.has(pc)) return res.status(400).json({ error: 'bad_channel' });
+  const name = String(b.whName == null ? '' : b.whName).trim();
+  if (!name || name.length > 80) return res.status(400).json({ error: 'bad_name' });
+  const av = String(b.whAvatar || '').trim(), pim = String(b.panelImage || '').trim();
+  if ((av && safeUrl(av) === null) || (pim && safeUrl(pim) === null)) return res.status(400).json({ error: 'bad_url' });
+  if (!COLOR_RE.test(String(b.panelColor))) return res.status(400).json({ error: 'bad_value' });
+  const sc = String(b.shortcut || '').trim();
+  if (sc && (/\s/.test(sc) || sc.length > 20)) return res.status(400).json({ error: 'bad_tkword' });
+  const next = { ...(S(info.id).nagham || {}), enabled: b.enabled === true, panelChannel: pc, whName: name, whAvatar: av, panelImage: pim,
+    panelTitle: String(b.panelTitle || '').slice(0, 200), panelColor: b.panelColor, shortcut: sc };
+  S(info.id).nagham = next;
+  dirty = true;
+  // تحديث اسم/صورة الويب هوك الموجود
+  if (cur.whId && cur.whToken) {
+    const body = { name };
+    await client.rest.patch(Routes.webhook(cur.whId, cur.whToken), { body }).catch(() => {});
+  }
+  res.json({ ok: true });
+}));
+app.post('/api/guild/:id/nagham/send', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const cfg = ngCfg(info.id);
+  const cg = client.guilds.cache.get(info.id);
+  const ch = cfg.panelChannel && cg.channels.cache.get(cfg.panelChannel);
+  if (!ch) return res.status(400).json({ error: 'no_channel' });
+  try {
+    await ngEnsureWebhook(cg, cfg);
+    const body = ngPanelBody(cfg);
+    const s = S(info.id).nagham;
+    let m = null;
+    if (s.msgId && s.msgCh === ch.id) {
+      try { m = await client.rest.patch(Routes.channelMessage(ch.id, s.msgId), { body }); } catch (_) { m = null; }
+    }
+    if (!m) m = await client.rest.post(Routes.channelMessages(ch.id), { body });
+    s.msgId = m.id; s.msgCh = ch.id; dirty = true;
+    res.json({ ok: true, url: `https://discord.com/channels/${info.id}/${ch.id}/${m.id}` });
+  } catch (e) { res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
+}));
 // ===================== نظام الفضفضة =====================
 // ===================== روم الألعاب المؤقت =====================
 const GV_MAX = 25;
@@ -6777,7 +6992,7 @@ const TK_DEF = {
   enabled: false, category: null, supportRoles: [],
   logEnabled: false, logChannel: null,
   ratingEnabled: false, ratingChannel: null, autoRating: false,
-  askReason: true, mode: 'button',
+  askReason: true, mode: 'button', whName: '', whAvatar: '',
   panel: { title: '🎫 | قسم الدعم الفني والمساعدة', description: 'لفتح تذكرة اضغط على الزر بالأسفل.', image: '', channel: null, messageId: null, msgChannel: null, color: '#fbbf24' },
   options: [{ id: 'a1b2c3d4', name: 'دعم فني', emoji: '🎫', style: 'primary', message: 'يرجى انتظار مسؤولين التذكرة الرد عليك', image: '', roles: [] }],
 };
@@ -6857,6 +7072,8 @@ function tkClean(b, gid) {
     ratingEnabled: b.ratingEnabled === true, ratingChannel: chan(b.ratingChannel, [0, 5]),
     autoRating: b.autoRating === true,
     askReason: b.askReason === true,
+        whName: str(b.whName, 80),
+    whAvatar: url(b.whAvatar),
     mode: b.mode === 'select' ? 'select' : 'button',
     panel: { title: str(p.title, 256), description: str(p.description, 4000), image: img(p.image), channel: chan(p.channel, [0, 5]), messageId: null,
     color: COLOR_RE.test(String(p.color)) ? String(p.color).toLowerCase() : '#fbbf24' },
@@ -7539,9 +7756,29 @@ const TK_SHORT_ITEMS = [
     allowed_mentions: allowed || { parse: [] },
     components: [{ type: 17, components: [{ type: 10, content: applyEmo(content).slice(0, 4000) }] }],
   };
+}async function tkHookPost(guildId, chId, body) {
+  const cfg = tkCfg(guildId);
+  if (!cfg.whName && !cfg.whAvatar) return null;
+  const guild = client.guilds.cache.get(guildId);
+  const ch = guild && guild.channels.cache.get(chId);
+  if (!ch || typeof ch.fetchWebhooks !== 'function') return null;
+  try {
+    const hooks = await ch.fetchWebhooks();
+    let wh = hooks.find((h) => h.owner && h.owner.id === client.user.id);
+    if (!wh) wh = await ch.createWebhook({ name: cfg.whName || 'Tickets', reason: 'OPS: ticket webhook' });
+    const payload = { ...body, username: cfg.whName || undefined };
+    if (/^https:\/\//.test(cfg.whAvatar)) payload.avatarURL = cfg.whAvatar;
+    return await wh.send(payload);
+  } catch (_) { return null; }
 }
-const tkSend = (chId, content, allowed) =>
-  client.rest.post(Routes.channelMessages(chId), { body: tkV2(content, allowed) }).catch(() => null);
+const tkSend = async (chId, content, allowed) => {
+  const ch = client.channels.cache.get(chId);
+  if (ch && ch.guildId) {
+    const r = await tkHookPost(ch.guildId, chId, { content: String(content).slice(0, 2000), allowedMentions: allowed || { parse: [] } });
+    if (r) return r;
+  }
+  return client.rest.post(Routes.channelMessages(chId), { body: tkV2(content, allowed) }).catch(() => null);
+};
 const tkReply = (msg, content) =>
   client.rest.post(Routes.channelMessages(msg.channelId), {
     body: { ...tkV2(content), message_reference: { message_id: msg.id, fail_if_not_exists: false } },
@@ -13915,6 +14152,80 @@ const getLists = async () => {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
+  }  // =====================  نغم (الموسيقى)  =====================
+  function pageNagham(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    let d = null, cfg = null, base = null, bar = null;
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/nagham`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg); base = clone(d.cfg);
+      build();
+    }
+    async function save() {
+      try { await apiSend('PUT', `/api/guild/${gid}/nagham`, { cfg }); base = clone(cfg); fl.show('تم حفظ الإعدادات ✅'); bar.refresh(); return true; }
+      catch (e) { fl.show(errText(e), false); return false; }
+    }
+    async function sendPanel() {
+      if (!cfg.panelChannel) return fl.show('اختر روم اللوحة أولاً.', false);
+      if (dirty() && !(await save())) return;
+      try { await apiSend('POST', `/api/guild/${gid}/nagham/send`); fl.show('تم إرسال اللوحة وإنشاء الويب هوك ✅'); }
+      catch (e) { fl.show(errText(e), false); }
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const sw = toggle(cfg.enabled, (v) => { cfg.enabled = v; touch(); }, ro);
+      sw.classList.add('green');
+      const tin = (key, ph, max) => {
+        const x = el('input', { class: 'inp', type: 'text', maxlength: max, placeholder: ph, disabled: ro, 'aria-label': ph });
+        x.value = cfg[key] || '';
+        x.addEventListener('input', () => { cfg[key] = x.value; touch(); });
+        return x;
+      };
+      const chSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'روم اللوحة' },
+        el('option', { value: '' }, 'اختر الروم...'),
+        d.channels.map((c) => el('option', { value: c.id, selected: c.id === cfg.panelChannel }, '# ' + c.name)));
+      chSel.addEventListener('change', () => { cfg.panelChannel = chSel.value || null; touch(); });
+      const col = el('input', { type: 'color', class: 'colorin big', value: cfg.panelColor, disabled: ro, 'aria-label': 'لون اللوحة' });
+      col.addEventListener('input', () => { cfg.panelColor = col.value; touch(); });
+      const lbl = (t) => el('label', { class: 'flabel' }, t);
+
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'MUSIC MODULE'),
+        el('h1', { class: 'greet' }, 'نغم (الموسيقى)'),
+        el('p', { class: 'lead' }, 'تشغيل الأغاني بالروم الصوتي عبر الروابط، مع لوحة تحكم يستخدمها الكل وهو داخل روم صوتي.'),
+        fl,
+        d.voiceLib ? null : el('div', { class: 'notice show' }, 'ثبّت المكتبات: npm i @discordjs/voice play-dl @discordjs/opus ffmpeg-static ثم أعد التشغيل.'),
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر.') : null,
+        el('section', { class: 'panelc masterc' }, el('div', { class: 'trow' },
+          el('div', { class: 'mrow' }, el('span', { class: 'mico' }, icon('music')),
+            el('div', {}, el('h2', {}, 'تفعيل نغم'), el('small', { class: 'muted' }, 'تشغيل الموسيقى واللوحة'))), sw)),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('webhook')),
+            el('div', {}, el('h2', {}, 'الويب هوك (هوية البوت بالأغاني)'), el('small', { class: 'muted' }, 'اسم وصورة رسائل الأغاني بروم اللوحة'))),
+          lbl('اسم الويب هوك'), tin('whName', 'نغم', 80),
+          lbl('رابط صورة الويب هوك (https)'), tin('whAvatar', 'https://...', 500)),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox blue' }, icon('send')),
+            el('div', {}, el('h2', {}, 'لوحة التحكم'), el('small', { class: 'muted' }, 'تنرسل بروم، والكل يتحكم منها'))),
+          lbl('عنوان اللوحة'), tin('panelTitle', 'عنوان اللوحة', 200),
+          lbl('رابط صورة اللوحة (اختياري)'), tin('panelImage', 'https://...', 500),
+          el('div', { class: 'colorrow2' }, el('span', { class: 'flabel' }, 'لون اللوحة'), col),
+          lbl('روم إرسال اللوحة'), chSel,
+          lbl('اختصار التشغيل الكتابي (مثال: شغل ← "شغل رابط")'), tin('shortcut', 'شغل', 20),
+          el('button', { class: 'btn primary wide', type: 'button', disabled: ro, onclick: sendPanel }, icon('send'), 'إرسال / تحديث اللوحة')),
+        bar.node);
+      bar.refresh();
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
   }
     // =====================  نظام الفضفضة  =====================
   function pageVent(r) {
@@ -14263,6 +14574,11 @@ const getLists = async () => {
         sec('فئة التذاكر (Category)', 'الفئة التي ستظهر بداخلها جميع التذاكر الجديدة.', 'folder', 'orange',
           chanSel(cfg.category, d.categories, 'اختر الفئة...', (v) => { cfg.category = v; }, '', false)),
         logs, rating,
+                el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('webhook')),
+            el('div', {}, el('h2', {}, 'هوية رسائل التذاكر (ويب هوك)'), el('small', { class: 'muted' }, 'اسم وصورة رسائل البوت داخل التذكرة، اتركهم فاضيين لتعطيلها'))),
+          lbl('اسم الويب هوك'), pin('whName', 'اسم الويب هوك', 80),
+          lbl('رابط صورة الويب هوك (https)'), pin('whAvatar', 'https://...', 500)),
         el('section', { class: 'panelc' },
           el('div', { class: 'trow' }, el('div', {}, el('h2', {}, 'تفعيل السبب'), el('small', { class: 'muted' }, 'كتابة السبب عند فتح التكت.')),
             green(cfg.askReason, (v) => { cfg.askReason = v; }))),
@@ -14775,6 +15091,7 @@ const getLists = async () => {
       { id: 'vent', label: 'نظام الفضفضة', ic: 'chat', href: `${base}/vent` },
       { id: 'chsync', label: 'تنظيم القنوات', ic: 'broom', href: `${base}/chsync` },
       { id: 'tempvoice', label: 'الروم المؤقت', ic: 'mic', href: `${base}/tempvoice` },
+            { id: 'nagham', label: 'نغم (الموسيقى)', ic: 'music', href: `${base}/nagham`, badge: 'جديد' },
       { id: 'changelog', label: 'سجلات التحديثات', ic: 'clipboardList', href: `${base}/changelog` },
     ];
   }
@@ -15502,6 +15819,7 @@ const getLists = async () => {
       case 'log-admin': case 'log-general': return pageLogs(r);
       case 'chsync': return pageChannelSync(r);
       case 'tempvoice': return pageTempVoice(r);
+            case 'nagham': return pageNagham(r);
       case 'vent': return pageVent(r);
       case 'tickets': return pageTickets(r);
             case 'tktlog': return pageTktLog(r);
