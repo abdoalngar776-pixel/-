@@ -15809,12 +15809,17 @@ const getLists = async () => {
         const a = adding;
         const time = el('input', { class: 'inp', type: 'time', value: a.time, disabled: !d.guildPremium, 'aria-label': 'وقت الإرسال' });
         time.addEventListener('input', () => { a.time = time.value; });
-        put(form, el('section', { class: 'panelc' },
-          el('label', { class: 'flabel' }, 'القناة'), sel([['', '# اختر القناة...'], ...d.channels.map((c) => [c.id, '# ' + c.name])], a.channel, (v) => { a.channel = v; }, 'القناة'),
-          el('label', { class: 'flabel' }, 'النوع'), sel(TYPES, a.type, (v) => { a.type = v; }, 'النوع'),
-          el('label', { class: 'flabel' }, 'الفترة'), sel(PERIODS, a.period, (v) => { a.period = v; drawForm(); }, 'الفترة'),
-          el('label', { class: 'flabel' }, 'الرتبة المخصصة (اختياري)'), sel([['', 'كل الأعضاء (بدون تحديد)'], ...d.roles.map((o) => [o.id, '@ ' + o.name])], a.role, (v) => { a.role = v; }, 'الرتبة'),
-          el('label', { class: 'flabel' }, `وقت الإرسال (الافتراضي: ${defOf(a.period)})`), time,
+        const fld = (label, node) => el('div', { class: 'stack tight' }, el('label', { class: 'flabel' }, label), node);
+        put(form, el('section', { class: 'panelc masterc' },
+          el('div', { class: 'rowbar' }, el('b', { class: 'goldc' }, '+ إضافة جدولة جديدة'),
+            el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'إغلاق', onclick: () => { adding = null; drawForm(); } }, icon('close'))),
+          el('div', { class: 'sep' }),
+          el('div', { class: 'twocol' },
+            fld('القناة', sel([['', '# اختر القناة...'], ...d.channels.map((c) => [c.id, '# ' + c.name])], a.channel, (v) => { a.channel = v; }, 'القناة')),
+            fld('النوع', sel(TYPES, a.type, (v) => { a.type = v; }, 'النوع')),
+            fld('الفترة', sel(PERIODS, a.period, (v) => { a.period = v; drawForm(); }, 'الفترة')),
+            fld('الرتبة المخصصة (اختياري)', sel([['', 'كل الأعضاء (بدون تحديد)'], ...d.roles.map((o) => [o.id, '@ ' + o.name])], a.role, (v) => { a.role = v; }, 'الرتبة'))),
+          fld(`وقت الإرسال (الافتراضي: ${defOf(a.period)})`, time),
           d.guildPremium ? null : el('a', { class: 'warnt', href: `#/g/${gid}/premium` }, 'تخصيص وقت الإرسال ميزة بريميوم — ترقية'),
           el('div', { class: 'btnrow' },
             el('button', { class: 'btn primary small', type: 'button', onclick: () => {
@@ -15888,7 +15893,9 @@ const getLists = async () => {
         el('section', { class: 'panelc masterc' }, el('div', { class: 'trow' },
           el('div', { class: 'mrow' }, el('span', { class: 'mico' }, icon('calendar')), el('div', {}, el('h2', {}, 'تفعيل نظام التوبات التلقائية'), el('small', { class: 'muted' }, 'الجدولة المتوقفة لن ترسل التوبات'))), sw)),
         el('div', { class: 'notice show' }, 'اليومي ينرسل كل يوم 12:00 ص، الأسبوعي كل جمعة 2:00 ظهراً، والشهري أول يوم بالشهر 12:00 ص. بعد كل إرسال بيتصفّر عدّاد ذاك التوب.'),
-        el('div', { class: 'rowbar' }, el('h2', {}, 'جداول الإرسال ', el('span', { class: 'pbadge' }, `${d.guildPremium ? 'الحد' : 'الحد المجاني'}: (${cfg.items.length}/${d.max})`)), form),
+        el('div', { class: 'rowbar' }, el('h2', {}, 'جداول الإرسال ', el('span', { class: 'pbadge' }, `${d.guildPremium ? 'الحد' : 'الحد المجاني'}: (${cfg.items.length}/${d.max})`)),
+          adding ? null : form),
+        adding ? form : null,
         list, scSection, bar.node);
       drawList(); drawForm(); drawSc(); bar.refresh();
     }
