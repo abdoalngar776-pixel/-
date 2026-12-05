@@ -160,6 +160,11 @@ function bump(gid, uid, kind, now = Date.now(), ch) {
   const h = hourBucket(g, now);
   if (kind === 'w') h.m++; else h.v++;
   if (h.u) h.u[uid] = 1;
+    const tp = m.tp || (m.tp = {});
+  for (const p of ['daily', 'weekly', 'monthly']) {
+    const a = tp[p] || (tp[p] = [0, 0]);
+    a[kind === 'w' ? 0 : 1]++;
+  }
   dirty = true;
 }
 function prune() {
@@ -3107,6 +3112,8 @@ const CMD_EMO_ITEMS = [
     ['tops_title', 'التوبات: عنوان اللائحة', '📋'],
   ['tops_text', 'التوبات: أعلى كتابياً', '💬'],
   ['tops_voice', 'التوبات: أعلى صوتياً', '🎧'],
+    ['tops_first', 'التوبات: رقم 1', '🔹'],
+  ['tops_other', 'التوبات: باقي الأرقام (2-5)', '🔸'],
 ];// يضيف تلقائياً كل إيموجي موجود بكود البوت لقائمة الإيموجيات
 {
   const norm = (s) => s.replace(/\uFE0F/g, '');
@@ -8687,6 +8694,12 @@ async function onAutoProt(msg) {
 // ===================== نظام التوبات التلقائية =====================
 const TOPS_TYPES = ['text', 'voice', 'mixed'], TOPS_PERIODS = ['daily', 'weekly', 'monthly'];
 const TOPS_DEF_TIME = '02:55';
+const TOPS_DEF = { daily: '00:00', weekly: '14:00', monthly: '00:00' };   // الأسبوعي يوم الجمعة 2 الظهر
+const TOPS_BUILTIN = {
+  daily: ['توب يوم', 'توب يومي', 'توب day'],
+  weekly: ['توب اسبوع', 'توب اسبوعي', 'توب الاسبوع', 'توب week'],
+  monthly: ['توب شهر', 'توب شهري', 'توب month'],
+};
 const topsLimit = (gid) => (isPremium(gid) ? 1000 : 3);
 const hmFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const wdFmt = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short' });
@@ -8711,7 +8724,7 @@ function topsCfg(gid) {
 }
 app.get('/api/guild/:id/autotops', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res); if (!info) return;
-  res.json({ canManage: info.canManage, guildPremium: isPremium(info.id), max: topsLimit(info.id), defTime: TOPS_DEF_TIME, channels: textChannels(info.id), roles: roleList(info.id), cfg: topsCfg(info.id) });
+  res.json({ canManage: info.canManage, guildPremium: isPremium(info.id), max: topsLimit(info.id), defTime: TOPS_DEF_TIME, defTimes: TOPS_DEF, channels: textChannels(info.id), roles: roleList(info.id), cfg: topsCfg(info.id) });
 }));
 app.put('/api/guild/:id/autotops', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
@@ -8741,58 +8754,73 @@ app.put('/api/guild/:id/autotops', auth, wrap(async (req, res) => {
 const TOPS_P = { daily: 'التوب اليومي', weekly: 'التوب الأسبوعي', monthly: 'التوب الشهري' };
 const TOPS_T = { text: 'كتابي', voice: 'صوتي', mixed: 'مدمج' };
 const TOPS_TTL = { daily: 'لهذا اليوم', weekly: 'لهذا الأسبوع', monthly: 'لهذا الشهر' };
-async function topsEmbed(guild, type, period, roleId, live) {
+async function topsEmbed(guild, type, period, roleId) {
   let rm = null;
   if (roleId) { await guild.members.fetch().catch(() => {}); const r = guild.roles.cache.get(roleId); rm = new Set(r ? r.members.keys() : []); }
-  const keys = live
-    ? (period === 'daily' ? daysBack(1) : period === 'weekly' ? daysBack(7) : daysBack(30))
-    : (period === 'daily' ? daysBack(2).slice(0, 1) : period === 'weekly' ? daysBack(8).slice(0, 7) : daysBack(31).slice(0, 30));
   const g = db.guilds[guild.id] || { members: {} };
-  const rows = Object.entries(g.members).map(([id, m]) => [id, sumDays(m, keys, 0), sumDays(m, keys, 1)]).filter(([id]) => !rm || rm.has(id));
+  const rows = Object.entries(g.members)
+    .map(([id, m]) => { const t = (m.tp && m.tp[period]) || [0, 0]; return [id, t[0], t[1]]; })
+    .filter(([id]) => !rm || rm.has(id));
   const top = (idx) => rows.filter((x) => x[idx] > 0).sort((a, b) => b[idx] - a[idx]).slice(0, 5);
   const E = cmdEmojis();
   const em = (k) => (E[k] ? ' ' + E[k] : '');
-  const lines = (list, idx, f) => (list.length ? list.map((x, i) => `#${i + 1} | <@${x[0]}> \`${f(x[idx])}\``).join('\n') : 'لا توجد بيانات.');
+  const rk = (i) => { const e = i === 0 ? E.tops_first : E.tops_other; return e ? e + ' | ' : ''; };
+  const lines = (list, idx, f) => (list.length ? list.map((x, i) => `${rk(i)}#${i + 1} | <@${x[0]}> \`${f(x[idx])}\``).join('\n') : 'لا توجد بيانات.');
   const blocks = [];
   if (type !== 'voice') blocks.push(`### أعلى 5 كتابياً${em('tops_text')}\n${lines(top(1), 1, (n) => NF(n) + ' رسالة')}`);
   if (type !== 'text') blocks.push(`### أعلى 5 صوتياً${em('tops_voice')}\n${lines(top(2), 2, fmtMinS)}`);
-  return new EmbedBuilder().setColor(0x2b2d31)   // نفس لون الخلفية = بدون لون ظاهر
+  return new EmbedBuilder().setColor(0x2b2d31)
     .setTitle(`${E.tops_title ? E.tops_title + ' ' : ''}لائحة متصدرين نقاط السيرفر ${TOPS_TTL[period]}`)
     .setDescription(blocks.join('\n\n')).setTimestamp();
 }
 
+function topsReset(gid, period) {
+  const g = db.guilds[gid];
+  if (!g) return;
+  for (const m of Object.values(g.members)) if (m.tp && m.tp[period]) m.tp[period] = [0, 0];
+  dirty = true;
+}
+
 async function topsSweep() {
   const now = Date.now(), hm = hmFmt.format(now), today = dayKey(now), day = parts(now).day, wd = wdFmt.format(now);
+  const dueDay = { daily: true, weekly: wd === 'Fri', monthly: day === '01' };
   for (const guild of client.guilds.cache.values()) {
     const c = topsCfg(guild.id);
-    if (!c.enabled) continue;
-    for (const it of c.items) {
-      if (it.last === today || hm < (it.time || TOPS_DEF_TIME)) continue;
-      if (it.period === 'weekly' && wd !== 'Sun') continue;
-      if (it.period === 'monthly' && day !== '01') continue;
-      const ch = guild.channels.cache.get(it.channel);
-      if (!ch || typeof ch.send !== 'function') continue;
-      const raw = arr((S(guild.id).autotops || {}).items).find((x) => x.id === it.id);
-      if (raw) { raw.last = today; dirty = true; }
-      const emb = await topsEmbed(guild, it.type, it.period, it.role, false);
-      await ch.send({ embeds: [emb], allowedMentions: { parse: [] } }).catch(() => {});
+    const done = dbk('topsreset', guild.id);
+    for (const p of TOPS_PERIODS) {
+      if (!dueDay[p] || done[p] === today) continue;
+      const items = c.enabled ? c.items.filter((x) => x.period === p) : [];
+      let pending = false;
+      for (const it of items) {
+        if (it.last === today) continue;
+        if (hm < (it.time || TOPS_DEF[p])) { pending = true; continue; }
+        const raw = arr((S(guild.id).autotops || {}).items).find((x) => x.id === it.id);
+        if (raw) { raw.last = today; dirty = true; }
+        const ch = guild.channels.cache.get(it.channel);
+        if (!ch || typeof ch.send !== 'function') continue;
+        const emb = await topsEmbed(guild, it.type, p, it.role);
+        await ch.send({ embeds: [emb], allowedMentions: { parse: [] } }).catch(() => {});
+      }
+      if (pending) continue;
+      if (!items.length && hm < TOPS_DEF[p]) continue;
+      topsReset(guild.id, p);
+      done[p] = today; dirty = true;
     }
   }
 }
 
-// اختصارات التوب: العضو يكتب الكلمة، البوت يرد باللائحة
 const topsCool = new Map();
 async function onTopsShortcut(msg) {
   if (!msg.guildId || !msg.author || msg.author.bot || msg.webhookId || !msg.content) return;
-  if (!((db.settings[msg.guildId] || {}).autotops || {}).shortcuts) return;
   const text = arNorm(msg.content);
   if (!text || text.length > 30) return;
-  const period = TOPS_PERIODS.find((p) => topsCfg(msg.guildId).shortcuts[p].includes(text));
+  const custom = topsCfg(msg.guildId).shortcuts;
+  const period = TOPS_PERIODS.find((p) => TOPS_BUILTIN[p].some((w) => arNorm(w) === text) || custom[p].includes(text));
   if (!period) return;
   const k = msg.channelId + ':' + period, now = Date.now();
-  if (now - (topsCool.get(k) || 0) < 15000) return;   // منع السبام
+  if (now - (topsCool.get(k) || 0) < 15000) return;
   topsCool.set(k, now);
-  const emb = await topsEmbed(msg.guild, 'mixed', period, null, true);
+  const emb = await topsEmbed(msg.guild, 'mixed', period, null);
   await msg.reply({ embeds: [emb], allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
 }
 app.listen(PORT, () => console.log(`OPS COIN site running on http://localhost:${PORT}`));
@@ -15738,7 +15766,7 @@ const getLists = async () => {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
-  }  function pageAutoTops(r) {
+  }   function pageAutoTops(r) {
     const gid = r.gid;
     const box = el('div', { class: 'page' });
     const fl = flasher();
@@ -15747,26 +15775,35 @@ const getLists = async () => {
     const touch = () => bar && bar.refresh();
     const TYPES = [['text', 'كتابي (أكثر الأعضاء كتابة)'], ['voice', 'صوتي (أكثر الأعضاء تفاعلاً صوتياً)'], ['mixed', 'مدمج (صوتي + كتابي)']];
     const PERIODS = [['daily', 'يومي (التوب اليومي)'], ['weekly', 'أسبوعي (التوب الأسبوعي)'], ['monthly', 'شهري (التوب الشهري)']];
+    const SC = [['daily', 'التوب اليومي'], ['weekly', 'التوب الأسبوعي'], ['monthly', 'التوب الشهري']];
     const lab = (l, v) => (l.find((x) => x[0] === v) || [])[1] || v;
+
     async function load() {
       try { d = await api(`/api/guild/${gid}/autotops`); } catch (e) { put(box, errorBox(load)); return; }
-      cfg = clone(d.cfg); base = clone(d.cfg); build();
+      cfg = clone(d.cfg);
+      cfg.shortcuts = cfg.shortcuts || {};
+      for (const [p] of SC) cfg.shortcuts[p] = cfg.shortcuts[p] || [];
+      base = clone(cfg); build();
     }
     async function save() {
       try { await apiSend('PUT', `/api/guild/${gid}/autotops`, { cfg }); base = clone(cfg); fl.show('تم حفظ الإعدادات ✅'); bar.refresh(); }
       catch (e) { fl.show(errText(e), false); }
     }
+
     function build() {
       const ro = !d.canManage;
       const list = el('div', { class: 'stack' }), form = el('div', {});
       const chName = (id) => (d.channels.find((c) => c.id === id) || { name: '؟' }).name;
+      const defOf = (p) => (d.defTimes || {})[p] || d.defTime;
       const sel = (opts, cur, fn, label) => { const s = el('select', { class: 'sel full', 'aria-label': label }, opts.map(([v, t]) => el('option', { value: v, selected: v === cur }, t))); s.addEventListener('change', () => fn(s.value)); return s; };
+
       const drawList = () => put(list, cfg.items.length ? cfg.items.map((x, i) => el('div', { class: 'rwcard' },
         el('div', { class: 'rowbar' }, el('b', {}, '# ' + chName(x.channel)),
           el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, 'aria-label': 'حذف', onclick: () => { cfg.items.splice(i, 1); drawList(); drawForm(); touch(); } }, icon('trash'))),
         el('div', { class: 'btnrow' }, el('span', { class: 'mbadge' }, lab(TYPES, x.type)), el('span', { class: 'mbadge' }, lab(PERIODS, x.period)),
-          el('span', { class: 'mbadge' }, x.time || d.defTime), x.role ? el('span', { class: 'mbadge' }, '@ ' + ((d.roles.find((o) => o.id === x.role) || {}).name || '')) : null)))
+          el('span', { class: 'mbadge' }, x.time || defOf(x.period)), x.role ? el('span', { class: 'mbadge' }, '@ ' + ((d.roles.find((o) => o.id === x.role) || {}).name || '')) : null)))
         : el('div', { class: 'empty boxed' }, icon('calendar'), el('p', {}, 'لا توجد جداول إرسال حالية')));
+
       function drawForm() {
         if (!adding) return put(form, el('button', { class: 'btn primary small', type: 'button', disabled: ro || cfg.items.length >= d.max, onclick: () => { adding = { id: rndId(), channel: '', type: 'text', period: 'daily', role: '', time: '' }; drawForm(); } }, icon('plus'), 'إضافة جدولة جديدة'));
         const a = adding;
@@ -15775,9 +15812,9 @@ const getLists = async () => {
         put(form, el('section', { class: 'panelc' },
           el('label', { class: 'flabel' }, 'القناة'), sel([['', '# اختر القناة...'], ...d.channels.map((c) => [c.id, '# ' + c.name])], a.channel, (v) => { a.channel = v; }, 'القناة'),
           el('label', { class: 'flabel' }, 'النوع'), sel(TYPES, a.type, (v) => { a.type = v; }, 'النوع'),
-          el('label', { class: 'flabel' }, 'الفترة'), sel(PERIODS, a.period, (v) => { a.period = v; }, 'الفترة'),
+          el('label', { class: 'flabel' }, 'الفترة'), sel(PERIODS, a.period, (v) => { a.period = v; drawForm(); }, 'الفترة'),
           el('label', { class: 'flabel' }, 'الرتبة المخصصة (اختياري)'), sel([['', 'كل الأعضاء (بدون تحديد)'], ...d.roles.map((o) => [o.id, '@ ' + o.name])], a.role, (v) => { a.role = v; }, 'الرتبة'),
-          el('label', { class: 'flabel' }, `وقت الإرسال (الافتراضي العام: ${d.defTime})`), time,
+          el('label', { class: 'flabel' }, `وقت الإرسال (الافتراضي: ${defOf(a.period)})`), time,
           d.guildPremium ? null : el('a', { class: 'warnt', href: `#/g/${gid}/premium` }, 'تخصيص وقت الإرسال ميزة بريميوم — ترقية'),
           el('div', { class: 'btnrow' },
             el('button', { class: 'btn primary small', type: 'button', onclick: () => {
@@ -15786,40 +15823,63 @@ const getLists = async () => {
             } }, icon('plus'), 'تأكيد الإضافة'),
             el('button', { class: 'btn ghost small', type: 'button', onclick: () => { adding = null; drawForm(); } }, 'إلغاء'))));
       }
+
       const sw = toggle(cfg.enabled, (v) => { cfg.enabled = v; touch(); }, ro); sw.classList.add('green');
-            const SC = [['daily', 'التوب اليومي'], ['weekly', 'التوب الأسبوعي'], ['monthly', 'التوب الشهري']];
+
       const scMax = d.guildPremium ? 50 : 2;
-      cfg.shortcuts = cfg.shortcuts || { daily: [], weekly: [], monthly: [] };
-      const scCard = ([p, title]) => {
-        const list = (cfg.shortcuts[p] = cfg.shortcuts[p] || []);
-        const chips = el('div', { class: 'chips' });
-        const cnt = el('span', { class: 'pbadge' });
-        const inp = el('input', { class: 'inp', type: 'text', maxlength: 30, placeholder: 'اكتب الاختصار... (مثال: توب اليوم)', disabled: ro, 'aria-label': 'اختصار ' + title });
-        const draw = () => {
-          cnt.textContent = d.guildPremium ? `${list.length} (بدون حد)` : `${list.length}/${scMax}`;
-          put(chips, list.map((w, i) => el('span', { class: 'achip' }, el('b', { dir: 'auto' }, w),
-            el('button', { type: 'button', class: 'x', disabled: ro, 'aria-label': 'إزالة', onclick: () => { list.splice(i, 1); draw(); touch(); } }, '×'))));
-        };
-        const add = () => {
-          const w = inp.value.trim().replace(/\s+/g, ' ').toLowerCase();
-          if (!w) return;
-          if (w.length < 2 || /[<@#]/.test(w)) return fl.show(ERRS.bad_tkword, false);
-          if (list.length >= scMax) return fl.show(d.guildPremium ? 'وصلت للحد.' : 'الحد المجاني اختصارين لكل توب، والبريميوم بدون حد.', false);
-          if (SC.some(([q]) => (cfg.shortcuts[q] || []).includes(w))) return fl.show('هذا الاختصار مستخدم بتوب ثاني.', false);
-          list.push(w); inp.value = ''; draw(); touch();
-        };
-        inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
-        draw();
-        return el('div', { class: 'rwcard' },
-          el('div', { class: 'rowbar' }, el('b', {}, title), cnt),
-          chips,
-          el('div', { class: 'addrow' }, inp, el('button', { class: 'plus', type: 'button', disabled: ro, 'aria-label': 'إضافة', onclick: add }, icon('plus'))));
+      const scList = el('div', { class: 'stack tight' });
+      const scCnt = el('span', { class: 'pbadge' });
+      const drawSc = () => {
+        const rows = [];
+        for (const [p, title] of SC) for (const w of cfg.shortcuts[p]) rows.push([p, title, w]);
+        scCnt.textContent = `${rows.length} اختصار`;
+        put(scList, rows.length
+          ? rows.map(([p, title, w]) => el('div', { class: 'lrow' },
+              el('span', { class: 'nm', dir: 'auto' }, w),
+              el('span', { class: 'mbadge' }, title),
+              el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, 'aria-label': 'حذف الاختصار', onclick: () => { cfg.shortcuts[p] = cfg.shortcuts[p].filter((x) => x !== w); drawSc(); touch(); } }, icon('trash'))))
+          : el('div', { class: 'empty boxed' }, el('p', {}, 'لا توجد اختصارات مخصصة بعد')));
+      };
+      const addSc = (raw, p) => {
+        const w = String(raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
+        if (!w) { fl.show('اكتب الاختصار أولاً.', false); return false; }
+        if (w.length < 2 || w.length > 30 || /[<@#]/.test(w)) { fl.show(ERRS.bad_tkword, false); return false; }
+        if (cfg.shortcuts[p].length >= scMax) { fl.show(d.guildPremium ? 'وصلت للحد.' : 'الحد المجاني اختصارين لكل توب، والبريميوم أكثر.', false); return false; }
+        if (SC.some(([q]) => cfg.shortcuts[q].includes(w))) { fl.show('هذا الاختصار مستخدم مسبقاً.', false); return false; }
+        cfg.shortcuts[p].push(w); drawSc(); touch(); return true;
+      };
+      const openAddSc = () => {
+        const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+        const onKey = (e) => { if (e.key === 'Escape') close(); };
+        let per = 'daily';
+        const inp = el('input', { class: 'inp', type: 'text', maxlength: 30, placeholder: 'اكتب الاختصار...', 'aria-label': 'الاختصار' });
+        const ps = el('select', { class: 'sel full', 'aria-label': 'نوع التوب' }, SC.map(([v, t]) => el('option', { value: v }, t)));
+        ps.addEventListener('change', () => { per = ps.value; });
+        const ok = () => { if (addSc(inp.value, per)) close(); };
+        inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+        const ov = el('div', { class: 'cm-ov', role: 'dialog', 'aria-modal': 'true', onclick: (e) => { if (e.target === ov) close(); } },
+          el('div', { class: 'cm-box lm' },
+            el('div', { class: 'rowbar' }, el('h3', {}, 'إضافة اختصار'),
+              el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'إغلاق', onclick: close }, icon('close'))),
+            el('label', { class: 'flabel' }, 'اكتب الاختصار'), inp,
+            el('label', { class: 'flabel' }, 'نوع التوب'), ps,
+            el('div', { class: 'btnrow end' },
+              el('button', { class: 'btn primary small', type: 'button', onclick: ok }, icon('plus'), 'إضافة'),
+              el('button', { class: 'btn ghost small', type: 'button', onclick: close }, 'إلغاء'))));
+        document.body.append(ov);
+        document.addEventListener('keydown', onKey);
+        inp.focus();
       };
       const scSection = el('section', { class: 'panelc' },
-        el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('bolt')),
-          el('div', {}, el('h2', {}, 'اختصارات التوب'), el('small', { class: 'muted' }, 'العضو بيكتب الكلمة بأي شات والبوت بيرد بلائحة المتصدرين'))),
-        el('small', { class: 'muted' }, d.guildPremium ? 'بريميوم: اختصارات بدون عدد.' : 'مجاني: اختصارين لكل توب.'),
-        SC.map(scCard));
+        el('div', { class: 'rowbar' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('bolt')),
+            el('div', {}, el('div', { class: 'tline' }, el('h2', {}, 'اختصارات التوب'), scCnt),
+              el('small', { class: 'muted' }, 'العضو بيكتب الاختصار بأي شات والبوت بيرد بلائحة المتصدرين الحالية'))),
+          el('button', { class: 'btn primary small', type: 'button', disabled: ro, onclick: openAddSc }, icon('plus'), 'إضافة اختصار')),
+        el('small', { class: 'muted' }, 'الجاهزة: يومي (توب يوم / توب يومي / توب day) • أسبوعي (توب اسبوع / توب اسبوعي / توب الاسبوع / توب week) • شهري (توب شهر / توب شهري / توب month)'),
+        d.guildPremium ? null : el('small', { class: 'warnt' }, 'المجاني: اختصارين مخصصين لكل توب، والبريميوم أكثر.'),
+        scList);
+
       bar = saveBar(dirty, save, () => { cfg = clone(base); adding = null; build(); });
       put(box,
         el('p', { class: 'eyebrow' }, 'AUTO TOPS'), el('h1', { class: 'greet' }, 'نظام التوبات'),
@@ -15827,9 +15887,10 @@ const getLists = async () => {
         fl, ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر.') : null,
         el('section', { class: 'panelc masterc' }, el('div', { class: 'trow' },
           el('div', { class: 'mrow' }, el('span', { class: 'mico' }, icon('calendar')), el('div', {}, el('h2', {}, 'تفعيل نظام التوبات التلقائية'), el('small', { class: 'muted' }, 'الجدولة المتوقفة لن ترسل التوبات'))), sw)),
+        el('div', { class: 'notice show' }, 'اليومي ينرسل كل يوم 12:00 ص، الأسبوعي كل جمعة 2:00 ظهراً، والشهري أول يوم بالشهر 12:00 ص. بعد كل إرسال بيتصفّر عدّاد ذاك التوب.'),
         el('div', { class: 'rowbar' }, el('h2', {}, 'جداول الإرسال ', el('span', { class: 'pbadge' }, `${d.guildPremium ? 'الحد' : 'الحد المجاني'}: (${cfg.items.length}/${d.max})`)), form),
-        list, bar.node);
-      drawList(); drawForm(); bar.refresh();
+        list, scSection, bar.node);
+      drawList(); drawForm(); drawSc(); bar.refresh();
     }
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
