@@ -15810,7 +15810,7 @@ const getLists = async () => {
         const time = el('input', { class: 'inp', type: 'time', value: a.time, disabled: !d.guildPremium, 'aria-label': 'وقت الإرسال' });
         time.addEventListener('input', () => { a.time = time.value; });
         const fld = (label, node) => el('div', { class: 'stack tight' }, el('label', { class: 'flabel' }, label), node);
-        put(form, el('section', { class: 'panelc masterc' },
+        put(form, el('section', { class: 'panelc tform' },
           el('div', { class: 'rowbar' }, el('b', { class: 'goldc' }, '+ إضافة جدولة جديدة'),
             el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'إغلاق', onclick: () => { adding = null; drawForm(); } }, icon('close'))),
           el('div', { class: 'sep' }),
@@ -15892,7 +15892,7 @@ const getLists = async () => {
         fl, ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر.') : null,
         el('section', { class: 'panelc masterc' }, el('div', { class: 'trow' },
           el('div', { class: 'mrow' }, el('span', { class: 'mico' }, icon('calendar')), el('div', {}, el('h2', {}, 'تفعيل نظام التوبات التلقائية'), el('small', { class: 'muted' }, 'الجدولة المتوقفة لن ترسل التوبات'))), sw)),
-        el('div', { class: 'notice show' }, 'اليومي ينرسل كل يوم 12:00 ص، الأسبوعي كل جمعة 2:00 ظهراً، والشهري أول يوم بالشهر 12:00 ص. بعد كل إرسال بيتصفّر عدّاد ذاك التوب.'),
+        el('small', { class: 'muted' }, 'اليومي ينرسل كل يوم 12:00 ص، الأسبوعي كل جمعة 2:00 ظهراً، والشهري أول يوم بالشهر 12:00 ص. بعد كل إرسال بيتصفّر عدّاد ذاك التوب.'),
         el('div', { class: 'rowbar' }, el('h2', {}, 'جداول الإرسال ', el('span', { class: 'pbadge' }, `${d.guildPremium ? 'الحد' : 'الحد المجاني'}: (${cfg.items.length}/${d.max})`)),
           adding ? null : form),
         adding ? form : null,
@@ -17328,6 +17328,11 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .rm-inline .rmghead .hbox { width: 30px; height: 30px; border-radius: 9px; }
 .rm-inline .rmghead .hbox .ico { width: 16px; height: 16px; }
 @media (prefers-reduced-motion: reduce) { .rm-inline { animation: none; } }
+.tform { background: linear-gradient(135deg, rgba(251,191,36,.10), rgba(12,12,16,.85)) !important; border-color: rgba(251,191,36,.45) !important; }
+.tform .goldc, .tform .flabel { color: #fbbf24; }
+.tform .twocol { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.tform .btn.primary { background: #ff9f0a; color: #000; }
+@media (max-width: 560px) { .tform .twocol { grid-template-columns: 1fr; } }
 `;
 
 
