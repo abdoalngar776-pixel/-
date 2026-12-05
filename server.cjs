@@ -6552,9 +6552,10 @@ async function ngPlayNext(gid) {
   st.current = next;
   try {
     let resource;
-    if (pdl && /youtube\.com|youtu\.be/i.test(next.url)) {
+    console.log('[nagham] url =', JSON.stringify(next.url));
+    if (pdl) {
       try {
-        const s = await pdl.stream(next.url);
+        const s = await pdl.stream(next.url, { discordPlayerCompatibility: true });
         resource = dv.createAudioResource(s.stream, { inputType: s.type, inlineVolume: true });
       } catch (e1) {
         console.error('[nagham] play-dl failed:', e1.message);
@@ -6563,7 +6564,7 @@ async function ngPlayNext(gid) {
         resource = dv.createAudioResource(st, { inlineVolume: true });
       }
     } else {
-      resource = dv.createAudioResource(next.url, { inlineVolume: true });
+      throw new Error('تعذر قراءة الرابط');
     }
     if (resource.volume) resource.volume.setVolume(st.volume);
     st.resource = resource;
