@@ -9174,7 +9174,19 @@ async function onTopsShortcut(msg) {
   topsCool.set(k, now);
   const emb = await topsEmbed(msg.guild, 'mixed', period, null);
   await msg.reply({ embeds: [emb], allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
-}
+}app.get('/api/sections/hidden', auth, (req, res) => {
+  res.json({ hidden: Array.isArray(db.hiddenSections) ? db.hiddenSections : [] });
+});
+app.put('/api/sections/hidden', auth, (req, res) => {
+  if (!OWNER_IDS.includes(req.session.user.id)) return res.status(403).json({ error: 'forbidden' });
+  const { id, hidden } = req.body || {};
+  if (!/^[a-z0-9-]{1,40}$/i.test(String(id || '')) || id === 'overview') return res.status(400).json({ error: 'bad_value' });
+  const set = new Set(Array.isArray(db.hiddenSections) ? db.hiddenSections : []);
+  if (hidden === true) set.add(id); else set.delete(id);
+  db.hiddenSections = [...set];
+  dirty = true;
+  res.json({ ok: true });
+});
 app.listen(PORT, () => console.log(`OPS COIN site running on http://localhost:${PORT}`));
 
 async function onChannelSync(msg) {
@@ -10001,6 +10013,7 @@ for (const kid of kids.flat(Infinity)) {
   }
 
   let me = null, guilds = [], allGuilds = [], timer = null, token = 0, newUpd = false;
+  let hiddenSec = new Set();
   const setRefresh = (fn) => { clearInterval(timer); timer = setInterval(fn, 30000); };
 
   const initials = (n) => [...String(n).replace(/[^\p{L}\p{N} ]/gu, '').trim()].slice(0, 2).join('') || '؟';
@@ -15233,7 +15246,35 @@ const getLists = async () => {
             { id: 'nagham', label: 'نغم (الموسيقى)', ic: 'music', href: `${base}/nagham`, badge: 'جديد' },
       { id: 'changelog', label: 'سجلات التحديثات', ic: 'clipboardList', href: `${base}/changelog` },
     ];
+  }Object.assign(ICONS, {
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M3 3l18 18M10.6 5.1A9.6 9.6 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.6 6.6C3.6 8.5 2 12 2 12s4 7 10 7c1.7 0 3.2-.5 4.5-1.2M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+});
+const eyeBtn = (id) => {
+  if (!me.isOwner || id === 'overview') return null;
+  const off = hiddenSec.has(id);
+  return el('span', {
+    class: 'eyebtn' + (off ? ' off' : ''), role: 'button', tabindex: '0',
+
+    onclick: async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      try {
+        await apiSend('PUT', '/api/sections/hidden', { id, hidden: !off });
+        if (off) hiddenSec.delete(id); else hiddenSec.add(id);
+        route();
+      } catch (_) {}
+    },
+  }, icon(off ? 'eyeoff' : 'eye'));
+};
+function pageHidden(r) {
+  if (me.isOwner) return false;
+  for (const it of guildExtra(r)) {
+    if (it.children) {
+      if (it.children.some((c) => c.id === r.page)) return hiddenSec.has(it.id) || hiddenSec.has(r.page);
+    } else if (it.id === r.page) return hiddenSec.has(it.id);
   }
+  return false;
+}
   function menuGroup(it, r) {
     const inside = it.children.some((c) => c.id === r.page);
     let open = secOpen[it.id] === undefined ? inside : secOpen[it.id];
@@ -15241,9 +15282,9 @@ const getLists = async () => {
     const gi = icon(it.ic, 'gico' + (open ? ' flip' : ''));
     const head = el('button', {
       type: 'button', class: 'mitem mhead' + (inside ? ' active' : ''), 'aria-expanded': String(open),
-    }, gi, el('span', {}, it.label), chev);
+    }, gi, el('span', {}, it.label), eyeBtn(it.id), chev);
     const sub = el('div', { class: 'msub' }, it.children.map((c) =>
-      el('a', { class: 'msubitem' + (c.ic ? ' hasic' : '') + (r.page === c.id ? ' active' : ''), href: c.href, onclick: () => document.body.classList.remove('open') }, c.ic ? icon(c.ic) : null, c.label)));
+      el('a', { class: 'msubitem' + (c.ic ? ' hasic' : '') + (r.page === c.id ? ' active' : ''), href: c.href, onclick: () => document.body.classList.remove('open') }, c.ic ? icon(c.ic) : null, c.label, eyeBtn(c.id))));
     const wrap = el('div', { class: 'msubwrap' + (open ? ' open' : '') }, sub);
     head.addEventListener('click', () => {
       open = !open;
@@ -16534,11 +16575,17 @@ const getLists = async () => {
       ];
     }
     if (r.ctx === 'guild') items = items.concat(guildExtra(r));
+        if (!me.isOwner) {
+      items = items
+        .filter((it) => !hiddenSec.has(it.id))
+        .map((it) => (it.children ? { ...it, children: it.children.filter((c) => !hiddenSec.has(c.id)) } : it))
+        .filter((it) => !it.children || it.children.length);
+    }
     put($('#panel'), 
       el('div', { class: 'phead' }, head),
       el('nav', { class: 'menu' }, items.map((it) => it.children ? menuGroup(it, r) :
         el('a', { class: 'mitem' + (r.page === it.id ? ' active' : ''), href: it.href, target: it.ext ? '_blank' : null, rel: it.ext ? 'noopener' : null, onclick: () => document.body.classList.remove('open') },
-          icon(it.ic), el('span', {}, it.label), it.badge ? el('em', { class: 'badge' }, it.badge) : null))),
+          icon(it.ic), el('span', {}, it.label), it.badge ? el('em', { class: 'badge' }, it.badge) : null, eyeBtn(it.id)))),
       el('form', { method: 'post', action: '/logout' }, el('button', { class: 'logout', type: 'submit' }, icon('logout'), 'تسجيل خروج')));
       
   }
@@ -16555,7 +16602,11 @@ const getLists = async () => {
     put(view, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     try {
       let node;
-      if (r.ctx === 'guild') {
+      const blocked = !me.isOwner && (r.ctx === 'guild' ? pageHidden(r) : hiddenSec.has(r.page));
+      if (blocked) {
+        location.hash = r.ctx === 'guild' ? '#/g/' + r.gid : '#/';
+        return;
+      } else if (r.ctx === 'guild') {
         node = miss ? pageNoBot(miss) : guilds.some((x) => x.id === r.gid)
           ? guildPage(r)
           : el('div', { class: 'empty' }, 'هذا السيرفر غير متاح. تأكد أن البوت موجود فيه وأنك عضو فيه.');
@@ -16582,6 +16633,7 @@ const getLists = async () => {
       [me, allGuilds] = await Promise.all([api('/api/me'), api('/api/guilds').catch(() => [])]);
       guilds = allGuilds.filter((g) => g.botIn);
       guilds.forEach((g) => { g.premiumUntil = g.premiumUntil || 0; });
+            try { hiddenSec = new Set((await api('/api/sections/hidden')).hidden); } catch (_) {}
             try {
         const u = await api('/api/updates');
         const last = u.list.length ? Math.max(...u.list.map((x) => x.at)) : 0;
@@ -17790,6 +17842,11 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .tform .twocol { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .tform .btn.primary { background: #ff9f0a; color: #000; }
 @media (max-width: 560px) { .tform .twocol { grid-template-columns: 1fr; } }
+.msubitem { display: flex; align-items: center; gap: 10px; }
+.eyebtn { margin-inline-start: auto; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; color: #8f94a3; cursor: pointer; }
+.eyebtn .ico { width: 18px; height: 18px; }
+.eyebtn:hover { background: rgba(255,255,255,.1); color: #fff; }
+.eyebtn.off { color: #f87171; background: rgba(239,68,68,.12); }
 `;
 
 
