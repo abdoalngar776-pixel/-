@@ -18,6 +18,8 @@ const crypto = require('crypto');
 let dv = null, pdl = null;
 try { dv = require('@discordjs/voice'); } catch (_) {}
 try { pdl = require('play-dl'); } catch (e) { console.error('[nagham] play-dl missing:', e.message); }
+let ytdl = null;
+try { ytdl = require('@distube/ytdl-core'); } catch (_) {}
 setTimeout(() => console.log('[nagham] play-dl:', !!pdl, '| voice:', !!dv), 1000);
 const fs = require('fs');
 const path = require('path');
@@ -6542,8 +6544,15 @@ async function ngPlayNext(gid) {
   try {
     let resource;
     if (pdl && pdl.yt_validate(next.url) === 'video') {
-      const s = await pdl.stream(next.url);
-      resource = dv.createAudioResource(s.stream, { inputType: s.type, inlineVolume: true });
+      try {
+        const s = await pdl.stream(next.url);
+        resource = dv.createAudioResource(s.stream, { inputType: s.type, inlineVolume: true });
+      } catch (e1) {
+        console.error('[nagham] play-dl failed:', e1.message);
+        if (!ytdl) throw e1;
+        const st = ytdl(next.url, { filter: 'audioonly', quality: 'highestaudio', highWaterMark: 1 << 25, dlChunkSize: 0 });
+        resource = dv.createAudioResource(st, { inlineVolume: true });
+      }
     } else {
       resource = dv.createAudioResource(next.url, { inlineVolume: true });
     }
@@ -6553,7 +6562,7 @@ async function ngPlayNext(gid) {
     ngSay(gid, null, { color: 0xfbbf24, description: `🎵 يتم تشغيل: **${cut(next.title || next.url, 150)}**\nبطلب <@${next.by}>` });
   } catch (e) {
     console.error('[nagham] play error:', e && e.stack ? e.stack : e);
-    ngSay(gid, '⚠️ تعذر تشغيل هذا الرابط.');
+    ngSay(gid, '⚠️ تعذر تشغيل هذا الرابط: ' + cut(String((e && e.message) || e), 200));
     st.current = null;
     ngPlayNext(gid);
   }
