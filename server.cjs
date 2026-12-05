@@ -20,7 +20,7 @@ try { dv = require('@discordjs/voice'); } catch (_) {}
 try { pdl = require('play-dl'); } catch (e) { console.error('[nagham] play-dl missing:', e.message); }
 let ytdl = null;
 try { ytdl = require('@distube/ytdl-core'); } catch (_) {}
-setTimeout(() => console.log('[nagham] play-dl:', !!pdl, '| voice:', !!dv), 1000);
+setTimeout(() => console.log('[nagham] play-dl:', !!pdl, '| ytdl:', !!ytdl, '| voice:', !!dv), 1000);
 if (pdl && process.env.YT_COOKIE) {
   pdl.setToken({ youtube: { cookie: process.env.YT_COOKIE } }).catch((e) => console.error('[nagham] cookie:', e.message));
 }
