@@ -21,6 +21,9 @@ try { pdl = require('play-dl'); } catch (e) { console.error('[nagham] play-dl mi
 let ytdl = null;
 try { ytdl = require('@distube/ytdl-core'); } catch (_) {}
 setTimeout(() => console.log('[nagham] play-dl:', !!pdl, '| voice:', !!dv), 1000);
+if (pdl && process.env.YT_COOKIE) {
+  pdl.setToken({ youtube: { cookie: process.env.YT_COOKIE } }).catch((e) => console.error('[nagham] cookie:', e.message));
+}
 const fs = require('fs');
 const path = require('path');
 const { Client, GatewayIntentBits, Events, Routes, PermissionFlagsBits, EmbedBuilder, ChannelType, Partials, AuditLogEvent,
