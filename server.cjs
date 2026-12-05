@@ -3119,6 +3119,20 @@ const CMD_EMO_ITEMS = [
   ['tops_voice', 'التوبات: أعلى صوتياً', '🎧'],
     ['tops_first', 'التوبات: رقم 1', '🔹'],
   ['tops_other', 'التوبات: باقي الأرقام (2-5)', '🔸'],
+  ['ng_pp', 'نغم: إيقاف مؤقت / تشغيل', '⏯️'],
+  ['ng_prev', 'نغم: السابق', '⏮️'],
+  ['ng_stop', 'نغم: إيقاف', '⏹️'],
+  ['ng_next', 'نغم: التالي', '⏭️'],
+  ['ng_queue', 'نغم: القائمة', '📜'],
+  ['ng_vdown', 'نغم: خفض الصوت', '🔉'],
+  ['ng_seekb', 'نغم: ترجيع', '⏪'],
+  ['ng_fav', 'نغم: المفضلة', '❤️'],
+  ['ng_seekf', 'نغم: تقديم', '⏩'],
+  ['ng_vup', 'نغم: رفع الصوت', '🔊'],
+  ['ng_play', 'نغم: تشغيل أغنية', '🎤'],
+  ['ng_loop', 'نغم: تكرار', '🔁'],
+  ['ng_shuffle', 'نغم: خلط', '🔀'],
+  ['ng_leave', 'نغم: مغادرة', '🚪'],
 ];// يضيف تلقائياً كل إيموجي موجود بكود البوت لقائمة الإيموجيات
 {
   const norm = (s) => s.replace(/\uFE0F/g, '');
@@ -3147,7 +3161,7 @@ function applyEmo(text) {
   const cur = cmdEmojis();
   const map = new Map();
   for (const [k, , def] of CMD_EMO_ITEMS) {
-    if (['gift', 'vipgift', 'clearwarn', 'clearlog'].includes(k) || k.startsWith('inf_') || k.startsWith('tops_')) continue;
+    if (['gift', 'vipgift', 'clearwarn', 'clearlog'].includes(k) || k.startsWith('inf_') || k.startsWith('tops_') || k.startsWith('ng_')) continue;
     const bare = def.replace(/\uFE0F/g, '');
     for (const v of new Set([def, bare, bare + '\uFE0F'])) if (!map.has(v)) map.set(v, cur[k]);
   }
@@ -6482,9 +6496,10 @@ const NG_BTNS = [
   ['play', '🎤'], ['loop', '🔁'], ['shuffle', '🔀'], ['leave', '🚪'],
 ];
 function ngPanelBody(cfg) {
-  const img = cfg.panelImage && /^https:\/\//.test(cfg.panelImage) ? cfg.panelImage : null;
+  const upf = ngImgFile(cfg.panelImage);
+  const img = upf ? 'attachment://' + upf.name : (cfg.panelImage && /^https:\/\//.test(cfg.panelImage) ? cfg.panelImage : null);
   const btns = NG_BTNS.map(([a, e]) => ({ type: 2, style: a === 'stop' || a === 'leave' ? 4 : a === 'play' ? 3 : 2, custom_id: `ng:${a}`, emoji: { name: e } }));
-  const emb = { title: cfg.panelTitle, description: 'ادخل روم صوتي واضغط 🎤 وحط رابط الأغنية.\nالكل يتحكم من نفس اللوحة وهو داخل روم صوتي.', color: parseInt(cfg.panelColor.slice(1), 16) };
+  const emb = { title: cfg.panelTitle, description: 'ادخل روم صوتي واضغط 🎤 وحط رابط الأغنية.\n', color: parseInt(cfg.panelColor.slice(1), 16) };
   if (img) emb.image = { url: img };
   const rows = [];
   for (let i = 0; i < btns.length; i += 5) rows.push({ type: 1, components: btns.slice(i, i + 5) });
@@ -6499,7 +6514,8 @@ async function ngEnsureWebhook(guild, cfg) {
   if (cur.whId && cur.whToken && cur.whCh === ch.id) {
     try { await client.rest.patch(Routes.webhook(cur.whId, cur.whToken), { body: { name: cfg.whName } }); return; } catch (_) {}
   }
-  const wh = await ch.createWebhook({ name: cfg.whName, avatar: cfg.whAvatar || undefined, reason: 'OPS: nagham' });
+  const af = ngImgFile(cfg.whAvatar);
+  const wh = await ch.createWebhook({ name: cfg.whName, avatar: af ? af.data : (/^https:\/\//.test(cfg.whAvatar) ? cfg.whAvatar : undefined), reason: 'OPS: nagham' });
   s.nagham = { ...cur, whId: wh.id, whToken: wh.token, whCh: ch.id };
   dirty = true;
 }
@@ -6509,6 +6525,7 @@ async function ngSay(guildId, content, embed) {
   if (!cfg.whId || !cfg.whToken) return;
   const body = { username: cfg.whName, content: content || undefined, embeds: embed ? [embed] : undefined, allowed_mentions: { parse: [] } };
   if (/^https:\/\//.test(cfg.whAvatar)) body.avatar_url = cfg.whAvatar;
+  else if (NG_IMG_RE.test(cfg.whAvatar)) { try { body.avatar_url = new URL(REDIRECT_URI).origin + '/ng-av/' + cfg.whAvatar.slice(3); } catch (_) {} }
   await fetch(`https://discord.com/api/v10/webhooks/${cfg.whId}/${cfg.whToken}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }).catch(() => {});
@@ -6619,7 +6636,41 @@ async function onNaghamShortcut(msg) {
   if (!m) return;
   try { const t = await ngEnqueue(msg.guild, m, url); msg.react('✅').catch(() => {}); } catch (e) { msg.reply({ content: '⚠️ ' + e.message, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {}); }
 }
-
+const NG_DIR = path.resolve(DATA_DIR, 'ops-nagham');
+const NG_IMG_RE = /^up:([a-f0-9]{10}\.(?:png|jpg|gif|webp))$/;
+const ngImgFile = (ref) => {
+  const m = NG_IMG_RE.exec(String(ref || ''));
+  if (!m) return null;
+  try { return { name: m[1], data: fs.readFileSync(path.join(NG_DIR, m[1])) }; } catch (_) { return null; }
+};
+app.post('/api/guild/:id/nagham/upload', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const v = (req.body || {}).image;
+  const ok = imgCheck(v, 5);
+  if (ok !== true || v === null) return res.status(400).json({ error: ok === true ? 'bad_image' : ok });
+  const m = /^data:image\/(png|jpeg|gif|webp);base64,(.+)$/.exec(v);
+  if (!m) return res.status(400).json({ error: 'bad_image' });
+  const name = crypto.randomBytes(5).toString('hex') + '.' + BG_EXT[m[1]];
+  try {
+    fs.mkdirSync(NG_DIR, { recursive: true });
+    fs.writeFileSync(path.join(NG_DIR, name), Buffer.from(m[2], 'base64'));
+  } catch (e) { console.error(e); return res.status(500).json({ error: 'server_error' }); }
+  res.json({ ok: true, ref: 'up:' + name });
+}));
+app.get('/api/guild/:id/nagham/img/:name', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  if (!/^[a-f0-9]{10}\.(png|jpg|gif|webp)$/.test(req.params.name)) return res.status(404).end();
+  const f = path.join(NG_DIR, req.params.name);
+  if (!fs.existsSync(f)) return res.status(404).end();
+  res.set({ 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+  res.sendFile(f);
+}));
+app.get('/ng-av/:name', (req, res) => {
+  if (!/^[a-f0-9]{10}\.(png|jpg|gif|webp)$/.test(req.params.name)) return res.status(404).end();
+  const f = path.join(NG_DIR, req.params.name);
+  if (!fs.existsSync(f)) return res.status(404).end();
+  res.sendFile(f);
+});
 app.get('/api/guild/:id/nagham', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res); if (!info) return;
   res.json({ canManage: info.canManage, guildPremium: isPremium(info.id), channels: textChannels(info.id), cfg: ngCfg(info.id), voiceLib: !!dv });
@@ -6635,7 +6686,8 @@ app.put('/api/guild/:id/nagham', auth, wrap(async (req, res) => {
   const name = String(b.whName == null ? '' : b.whName).trim();
   if (!name || name.length > 80) return res.status(400).json({ error: 'bad_name' });
   const av = String(b.whAvatar || '').trim(), pim = String(b.panelImage || '').trim();
-  if ((av && safeUrl(av) === null) || (pim && safeUrl(pim) === null)) return res.status(400).json({ error: 'bad_url' });
+  const imgOk = (v) => !v || (NG_IMG_RE.test(v) ? fs.existsSync(path.join(NG_DIR, v.slice(3))) : safeUrl(v) !== null);
+  if (!imgOk(av) || !imgOk(pim)) return res.status(400).json({ error: 'bad_url' });
   if (!COLOR_RE.test(String(b.panelColor))) return res.status(400).json({ error: 'bad_value' });
   const sc = String(b.shortcut || '').trim();
   if (sc && (/\s/.test(sc) || sc.length > 20)) return res.status(400).json({ error: 'bad_tkword' });
@@ -6660,11 +6712,13 @@ app.post('/api/guild/:id/nagham/send', auth, wrap(async (req, res) => {
     await ngEnsureWebhook(cg, cfg);
     const body = ngPanelBody(cfg);
     const s = S(info.id).nagham;
+    const pf = ngImgFile(cfg.panelImage);
+    const files = pf ? [{ name: pf.name, data: pf.data }] : [];
     let m = null;
     if (s.msgId && s.msgCh === ch.id) {
-      try { m = await client.rest.patch(Routes.channelMessage(ch.id, s.msgId), { body }); } catch (_) { m = null; }
+      try { m = await client.rest.patch(Routes.channelMessage(ch.id, s.msgId), { body: { ...body, attachments: pf ? [{ id: 0, filename: pf.name }] : [] }, files }); } catch (_) { m = null; }
     }
-    if (!m) m = await client.rest.post(Routes.channelMessages(ch.id), { body });
+    if (!m) m = await client.rest.post(Routes.channelMessages(ch.id), { body, files });
     s.msgId = m.id; s.msgCh = ch.id; dirty = true;
     res.json({ ok: true, url: `https://discord.com/channels/${info.id}/${ch.id}/${m.id}` });
   } catch (e) { res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
@@ -14194,6 +14248,30 @@ const getLists = async () => {
       const col = el('input', { type: 'color', class: 'colorin big', value: cfg.panelColor, disabled: ro, 'aria-label': 'لون اللوحة' });
       col.addEventListener('input', () => { cfg.panelColor = col.value; touch(); });
       const lbl = (t) => el('label', { class: 'flabel' }, t);
+      const ngPick = (key) => {
+        const holder = el('div', { class: 'stack tight' });
+        const file = el('input', { type: 'file', accept: IMG_OK.join(','), class: 'hidden' });
+        const draw = () => {
+          const v = cfg[key] || '';
+          const src = v.startsWith('up:') ? `/api/guild/${gid}/nagham/img/${v.slice(3)}` : (/^https:\/\//i.test(v) ? v : '');
+          put(holder, file,
+            src ? el('img', { class: 'upprev', src, alt: '' }) : el('small', { class: 'muted' }, 'لا توجد صورة'),
+            el('div', { class: 'btnrow' },
+              el('button', { class: 'btn ghost small', type: 'button', disabled: ro, onclick: () => file.click() }, icon('upload'), src ? 'تغيير الصورة' : 'رفع صورة'),
+              src ? el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, onclick: () => { cfg[key] = ''; draw(); touch(); } }, icon('trash'), 'إزالة') : null));
+        };
+        file.addEventListener('change', async () => {
+          const f = file.files[0]; file.value = '';
+          if (!f) return;
+          try {
+            const image = await readImage(f, 5);
+            const j = await apiSend('POST', `/api/guild/${gid}/nagham/upload`, { image });
+            cfg[key] = j.ref; draw(); touch();
+          } catch (e) { fl.show(`${errText(e)} (الحد الأقصى 5MB)`, false); }
+        });
+        draw();
+        return holder;
+      };
 
       bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
       put(box,
@@ -14210,12 +14288,12 @@ const getLists = async () => {
           el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('webhook')),
             el('div', {}, el('h2', {}, 'الويب هوك (هوية البوت بالأغاني)'), el('small', { class: 'muted' }, 'اسم وصورة رسائل الأغاني بروم اللوحة'))),
           lbl('اسم الويب هوك'), tin('whName', 'نغم', 80),
-          lbl('رابط صورة الويب هوك (https)'), tin('whAvatar', 'https://...', 500)),
+          lbl('صورة الويب هوك'), ngPick('whAvatar')),
         el('section', { class: 'panelc' },
           el('div', { class: 'phd' }, el('span', { class: 'hbox blue' }, icon('send')),
             el('div', {}, el('h2', {}, 'لوحة التحكم'), el('small', { class: 'muted' }, 'تنرسل بروم، والكل يتحكم منها'))),
           lbl('عنوان اللوحة'), tin('panelTitle', 'عنوان اللوحة', 200),
-          lbl('رابط صورة اللوحة (اختياري)'), tin('panelImage', 'https://...', 500),
+          lbl('صورة اللوحة (اختياري)'), ngPick('panelImage'),
           el('div', { class: 'colorrow2' }, el('span', { class: 'flabel' }, 'لون اللوحة'), col),
           lbl('روم إرسال اللوحة'), chSel,
           lbl('اختصار التشغيل الكتابي (مثال: شغل ← "شغل رابط")'), tin('shortcut', 'شغل', 20),
