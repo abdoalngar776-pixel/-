@@ -17,7 +17,8 @@ const session = require('express-session');
 const crypto = require('crypto');
 let dv = null, pdl = null;
 try { dv = require('@discordjs/voice'); } catch (_) {}
-try { pdl = require('play-dl'); } catch (_) {}
+try { pdl = require('play-dl'); } catch (e) { console.error('[nagham] play-dl missing:', e.message); }
+setTimeout(() => console.log('[nagham] play-dl:', !!pdl, '| voice:', !!dv), 1000);
 const fs = require('fs');
 const path = require('path');
 const { Client, GatewayIntentBits, Events, Routes, PermissionFlagsBits, EmbedBuilder, ChannelType, Partials, AuditLogEvent,
@@ -6551,7 +6552,7 @@ async function ngPlayNext(gid) {
     st.player.play(resource);
     ngSay(gid, null, { color: 0xfbbf24, description: `🎵 يتم تشغيل: **${cut(next.title || next.url, 150)}**\nبطلب <@${next.by}>` });
   } catch (e) {
-    console.error('[nagham]', e.message);
+    console.error('[nagham] play error:', e && e.stack ? e.stack : e);
     ngSay(gid, '⚠️ تعذر تشغيل هذا الرابط.');
     st.current = null;
     ngPlayNext(gid);
@@ -6597,8 +6598,13 @@ async function onNaghamInteraction(i) {
     const act = cid.split(':')[1];
     if (cid.startsWith('ngm:')) {
       await i.deferReply({ flags: 64 });
-      const title = await ngEnqueue(i.guild, member, i.fields.getTextInputValue('u').trim());
-      return void (await i.editReply({ content: `✅ تمت الإضافة: ${cut(title, 100)}` }));
+      try {
+        await ngEnqueue(i.guild, member, i.fields.getTextInputValue('u').trim());
+        await i.deleteReply().catch(() => {});
+      } catch (e) {
+        await i.editReply({ content: '⚠️ ' + (e.message || 'تعذر الإضافة') }).catch(() => {});
+      }
+      return;
     }
     if (act === 'play') {
       return void (await i.showModal({ custom_id: 'ngm:p', title: 'تشغيل أغنية', components: [
@@ -6704,21 +6710,34 @@ app.put('/api/guild/:id/nagham', auth, wrap(async (req, res) => {
 }));
 app.post('/api/guild/:id/nagham/send', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
-  const cfg = ngCfg(info.id);
   const cg = client.guilds.cache.get(info.id);
+  let cfg = ngCfg(info.id);
   const ch = cfg.panelChannel && cg.channels.cache.get(cfg.panelChannel);
   if (!ch) return res.status(400).json({ error: 'no_channel' });
   try {
     await ngEnsureWebhook(cg, cfg);
+    cfg = ngCfg(info.id);   // نقرأ من جديد عشان نجيب بيانات الويب هوك بعد إنشائه
     const body = ngPanelBody(cfg);
-    const s = S(info.id).nagham;
+    body.username = cfg.whName;
+    let av = null;
+    if (/^https:\/\//.test(cfg.whAvatar)) av = cfg.whAvatar;
+    else if (NG_IMG_RE.test(cfg.whAvatar)) { try { av = new URL(REDIRECT_URI).origin + '/ng-av/' + cfg.whAvatar.slice(3); } catch (_) {} }
+    if (av) body.avatar_url = av;
     const pf = ngImgFile(cfg.panelImage);
     const files = pf ? [{ name: pf.name, data: pf.data }] : [];
     let m = null;
-    if (s.msgId && s.msgCh === ch.id) {
-      try { m = await client.rest.patch(Routes.channelMessage(ch.id, s.msgId), { body: { ...body, attachments: pf ? [{ id: 0, filename: pf.name }] : [] }, files }); } catch (_) { m = null; }
+    if (cfg.msgId && cfg.msgCh === ch.id) {
+      try {
+        const { username, avatar_url, ...edit } = body;
+        m = await client.rest.patch(Routes.webhookMessage(cfg.whId, cfg.whToken, cfg.msgId), {
+          body: { ...edit, attachments: pf ? [{ id: 0, filename: pf.name }] : [] }, files, auth: false,
+        });
+      } catch (_) { m = null; }
     }
-    if (!m) m = await client.rest.post(Routes.channelMessages(ch.id), { body, files });
+    if (!m) m = await client.rest.post(Routes.webhook(cfg.whId, cfg.whToken), {
+      body, files, query: new URLSearchParams({ wait: 'true' }), auth: false,
+    });
+    const s = S(info.id).nagham;
     s.msgId = m.id; s.msgCh = ch.id; dirty = true;
     res.json({ ok: true, url: `https://discord.com/channels/${info.id}/${ch.id}/${m.id}` });
   } catch (e) { res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
@@ -7127,7 +7146,7 @@ function tkClean(b, gid) {
     autoRating: b.autoRating === true,
     askReason: b.askReason === true,
         whName: str(b.whName, 80),
-    whAvatar: url(b.whAvatar),
+    whAvatar: img(b.whAvatar),
     mode: b.mode === 'select' ? 'select' : 'button',
     panel: { title: str(p.title, 256), description: str(p.description, 4000), image: img(p.image), channel: chan(p.channel, [0, 5]), messageId: null,
     color: COLOR_RE.test(String(p.color)) ? String(p.color).toLowerCase() : '#fbbf24' },
@@ -7137,7 +7156,18 @@ function tkClean(b, gid) {
   if (cfg.ratingEnabled && !cfg.ratingChannel) throw codeErr('bad_channel');
   return cfg;
 }
-
+function tkAvUrl(ref) {
+  if (/^https:\/\//.test(String(ref || ''))) return ref;
+  const m = TK_IMG_RE.exec(String(ref || ''));
+  if (!m) return null;
+  try { return new URL(REDIRECT_URI).origin + '/tk-av/' + m[1]; } catch (_) { return null; }
+}
+app.get('/tk-av/:name', (req, res) => {
+  if (!/^[a-f0-9]{10}\.(png|jpg|gif|webp)$/.test(req.params.name)) return res.status(404).end();
+  const f = path.join(TK_DIR, req.params.name);
+  if (!fs.existsSync(f)) return res.status(404).end();
+  res.sendFile(f);
+});
 // ---------- API ----------
 app.get('/api/guild/:id/tickets', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res); if (!info) return;
@@ -7167,20 +7197,32 @@ app.post('/api/guild/:id/tickets/send', auth, wrap(async (req, res) => {
   const cfg = tkCfg(info.id);
   const cg = client.guilds.cache.get(info.id);
   const ch = cfg.panel.channel && cg.channels.cache.get(cfg.panel.channel);
-  if (!ch) return res.status(400).json({ error: 'no_channel' });
+  if (!ch || typeof ch.fetchWebhooks !== 'function') return res.status(400).json({ error: 'no_channel' });
   try {
     const f = tkImgFile(cfg.panel.image);
+    const files = f ? [{ name: f.name, data: f.data }] : [];
     const body = tkPanelBody(cfg);
+    const hooks = await ch.fetchWebhooks();
+    let wh = hooks.find((h) => h.owner && h.owner.id === client.user.id);
+    if (!wh) wh = await ch.createWebhook({ name: cfg.whName || 'Tickets', reason: 'OPS: ticket panel' });
     let m = null, updated = false;
     if (cfg.panel.messageId && cfg.panel.msgChannel === ch.id) {
       try {
-        const pb = { ...body, attachments: f ? [{ id: 0, filename: f.name }] : [] };
-        m = await client.rest.patch(Routes.channelMessage(ch.id, cfg.panel.messageId),
-          f ? { body: pb, files: [{ name: f.name, data: f.data }] } : { body: pb });
+        m = await client.rest.patch(Routes.webhookMessage(wh.id, wh.token, cfg.panel.messageId), {
+          body: { ...body, attachments: f ? [{ id: 0, filename: f.name }] : [] }, files, auth: false,
+        });
         updated = true;
       } catch (_) { m = null; }
     }
-    if (!m) m = await tkPost(ch.id, body, cfg.panel.image);
+    if (!m) {
+      const pb = { ...body };
+      if (cfg.whName) pb.username = cfg.whName;
+      const av = tkAvUrl(cfg.whAvatar);
+      if (av) pb.avatar_url = av;
+      m = await client.rest.post(Routes.webhook(wh.id, wh.token), {
+        body: pb, files, query: new URLSearchParams({ wait: 'true' }), auth: false,
+      });
+    }
     S(info.id).tickets = { ...cfg, panel: { ...cfg.panel, messageId: m.id, msgChannel: ch.id } };
     dirty = true;
     res.json({ ok: true, updated, messageId: m.id, url: `https://discord.com/channels/${info.id}/${ch.id}/${m.id}` });
@@ -7821,7 +7863,8 @@ const TK_SHORT_ITEMS = [
     let wh = hooks.find((h) => h.owner && h.owner.id === client.user.id);
     if (!wh) wh = await ch.createWebhook({ name: cfg.whName || 'Tickets', reason: 'OPS: ticket webhook' });
     const payload = { ...body, username: cfg.whName || undefined };
-    if (/^https:\/\//.test(cfg.whAvatar)) payload.avatarURL = cfg.whAvatar;
+    const av = tkAvUrl(cfg.whAvatar);
+    if (av) payload.avatarURL = av;
     return await wh.send(payload);
   } catch (_) { return null; }
 }
@@ -14656,7 +14699,7 @@ const getLists = async () => {
           el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('webhook')),
             el('div', {}, el('h2', {}, 'هوية رسائل التذاكر (ويب هوك)'), el('small', { class: 'muted' }, 'اسم وصورة رسائل البوت داخل التذكرة، اتركهم فاضيين لتعطيلها'))),
           lbl('اسم الويب هوك'), pin('whName', 'اسم الويب هوك', 80),
-          lbl('رابط صورة الويب هوك (https)'), pin('whAvatar', 'https://...', 500)),
+          lbl('صورة الويب هوك'), imgPicker(cfg, 'whAvatar', ro)),
         el('section', { class: 'panelc' },
           el('div', { class: 'trow' }, el('div', {}, el('h2', {}, 'تفعيل السبب'), el('small', { class: 'muted' }, 'كتابة السبب عند فتح التكت.')),
             green(cfg.askReason, (v) => { cfg.askReason = v; }))),
