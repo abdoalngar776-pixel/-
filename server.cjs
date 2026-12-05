@@ -6554,7 +6554,11 @@ async function ngPlayNext(gid) {
     let resource;
     next.url = String(next.url).replace(/[\u200B-\u200F\u202A-\u202E\s]+/g, '').replace(/^(?!https?:\/\/)(www\.|youtu|m\.youtube)/i, 'https://$1');
     console.log('[nagham] url =', JSON.stringify(next.url));
-    if (pdl) {
+        if (ytdl) {
+      const ys = ytdl(next.url, { filter: 'audioonly', quality: 'highestaudio', highWaterMark: 1 << 25, dlChunkSize: 0 });
+      ys.on('error', (er) => console.error('[nagham] ytdl stream:', er.message));
+      resource = dv.createAudioResource(ys, { inlineVolume: true });
+    } else if (pdl) {
       try {
         const s = await pdl.stream(next.url, { discordPlayerCompatibility: true });
         resource = dv.createAudioResource(s.stream, { inputType: s.type, inlineVolume: true });
