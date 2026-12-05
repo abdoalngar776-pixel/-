@@ -6552,7 +6552,7 @@ async function ngPlayNext(gid) {
   st.current = next;
   try {
     let resource;
-    if (pdl && pdl.yt_validate(next.url) === 'video') {
+    if (pdl && /youtube\.com|youtu\.be/i.test(next.url)) {
       try {
         const s = await pdl.stream(next.url);
         resource = dv.createAudioResource(s.stream, { inputType: s.type, inlineVolume: true });
@@ -6580,7 +6580,15 @@ async function ngEnqueue(guild, member, url) {
   if (!dv) throw new Error('مكتبة @discordjs/voice غير مثبتة.');
   const vc = member.voice.channel;
   if (!vc) throw new Error('لازم تكون داخل روم صوتي.');
-  if (!/^https?:\/\//i.test(url)) throw new Error('اكتب رابط صحيح.');
+  url = String(url).trim();
+  if (!/^https?:\/\//i.test(url)) {
+    if (!pdl) throw new Error('اكتب رابط صحيح.');
+    const found = await pdl.search(url, { limit: 1, source: { youtube: 'video' } }).catch(() => []);
+    if (!found.length) throw new Error('ما لقيت نتيجة لهالاسم.');
+    url = found[0].url;
+  }
+  const yid = /(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})/i.exec(url);
+  if (yid) url = 'https://www.youtube.com/watch?v=' + yid[1];
   let st = ngPlayers.get(guild.id);
   if (st && st.conn && st.channelId !== vc.id && st.current) throw new Error('البوت يشغّل بروم ثاني حالياً.');
   if (!st) {
