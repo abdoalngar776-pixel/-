@@ -6504,7 +6504,13 @@ const NG_BTNS = [
 function ngPanelBody(cfg) {
   const upf = ngImgFile(cfg.panelImage);
   const img = upf ? 'attachment://' + upf.name : (cfg.panelImage && /^https:\/\//.test(cfg.panelImage) ? cfg.panelImage : null);
-  const btns = NG_BTNS.map(([a, e]) => ({ type: 2, style: a === 'stop' || a === 'leave' ? 4 : a === 'play' ? 3 : 2, custom_id: `ng:${a}`, emoji: { name: e } }));
+  const EMN = cmdEmojis();
+const ngEmo = (a, def) => {
+  const v = EMN['ng_' + a] || def;
+  const m = /^<(a?):(\w{1,32}):(\d{15,25})>$/.exec(v);
+  return m ? { id: m[3], name: m[2], animated: !!m[1] } : { name: v };
+};
+const btns = NG_BTNS.map(([a, e]) => ({ type: 2, style: a === 'stop' || a === 'leave' ? 4 : a === 'play' ? 3 : 2, custom_id: `ng:${a}`, emoji: ngEmo(a, e) }));
   const emb = { title: cfg.panelTitle, description: 'ادخل روم صوتي واضغط 🎤 وحط رابط الأغنية.\n', color: parseInt(cfg.panelColor.slice(1), 16) };
   if (img) emb.image = { url: img };
   const rows = [];
