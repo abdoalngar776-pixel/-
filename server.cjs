@@ -404,6 +404,7 @@ client.on(Events.VoiceStateUpdate, onTempVoice);
   client.on(Events.VoiceStateUpdate, onGameVoice);
   client.on(Events.InteractionCreate, onGameVoiceInteraction);
     client.on(Events.InteractionCreate, onRolePanelInteraction);
+        client.on(Events.InteractionCreate, onZajelInteraction);
       client.on(Events.InteractionCreate, onTicketInteraction);
             client.on(Events.MessageCreate, onTicketShortcut);
             client.on(Events.MessageCreate, onTicketAI);
@@ -975,6 +976,7 @@ app.get('/api/guild/:id', auth, wrap(async (req, res) => {
 }));
 // ===================== سجلات التحديثات =====================
 const CL_SEC = {
+    rolesend: 'توزيع الرتب', zajel: 'الزاجل',
   botprofile: 'بروفايل البوت', premium: 'البريميوم', security: 'الحماية الذكية', automod: 'الحماية العامة', autoprot: 'الحماية التلقائية',
   genprot: 'الحماية العامة', private: 'الحماية الخاصة', imgprot: 'حماية الصور', commands: 'إدارة الأوامر', logs: 'اللوق',
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
@@ -1422,6 +1424,282 @@ async function whitelistUsers(ids) {
     const u = await getUser(id);
     return { id, name: u ? u.globalName || u.username : 'مستخدم غير معروف', avatar: u ? u.displayAvatarURL({ size: 64, extension: 'png' }) : null };
   }));
+}// ===================== توزيع الرتب =====================
+const RD_JOBS = new Map();   // gid -> حالة التوزيع
+const RD_QUIET = new Map();  // `${gid}:${uid}:${roleId}` -> وقت الانتهاء (عشان ما يطلع لوق)
+const rdQuiet = (gid, uid, rid) => (RD_QUIET.get(`${gid}:${uid}:${rid}`) || 0) > Date.now();
+const rdPerms = (role) => DANGER_PERMS.filter((p) => role.permissions.has(PermissionFlagsBits[p]));
+
+app.get('/api/guild/:id/rolesend', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  await cg.members.fetch().catch(() => {});
+  const roles = roleList(info.id).map((r) => {
+    const role = cg.roles.cache.get(r.id);
+    return { ...r, editable: role.editable, danger: rdPerms(role), has: role.members.map((m) => (m.user.bot ? 'b' : 'u')) };
+  }).map((r) => ({ ...r, hasUsers: r.has.filter((x) => x === 'u').length, hasBots: r.has.filter((x) => x === 'b').length, has: undefined }));
+  const bots = cg.members.cache.filter((m) => m.user.bot).size;
+  res.json({ canManage: info.canManage, roles, users: cg.members.cache.size - bots, bots, job: RD_JOBS.get(info.id) || null });
+}));
+
+app.get('/api/guild/:id/rolesend/status', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  res.json({ job: RD_JOBS.get(info.id) || null });
+}));
+
+app.post('/api/guild/:id/rolesend', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const running = () => RD_JOBS.get(info.id) && RD_JOBS.get(info.id).running;
+  if (running()) return res.status(400).json({ error: 'rd_running' });
+  await cg.members.fetch().catch(() => {});
+  const me = await cg.members.fetch(req.session.user.id).catch(() => null);
+  const b = req.body || {};
+  const picks = [];
+  const danger = [];
+  for (const [key, isBot] of [['userRole', false], ['botRole', true]]) {
+    if (!b[key]) continue;
+    const role = cg.roles.cache.get(String(b[key]));
+    if (!role || role.id === cg.id || role.managed) return res.status(400).json({ error: 'bad_value' });
+    if (!role.editable) return res.status(400).json({ error: 'rd_not_editable' });
+    if (!info.owner && (!me || role.comparePositionTo(me.roles.highest) >= 0)) return res.status(403).json({ error: 'rd_above_you' });
+    const perms = rdPerms(role);
+    if (perms.length) {
+      if (!info.owner) return res.status(403).json({ error: 'rd_owner_only' });
+      danger.push({ name: role.name, perms });
+    }
+    picks.push({ role, isBot });
+  }
+  if (!picks.length) return res.status(400).json({ error: 'rd_no_role' });
+  if (danger.length && b.confirm !== true) return res.json({ needConfirm: true, danger });
+  if (running()) return res.status(400).json({ error: 'rd_running' });
+
+  const queue = [];
+  const parts = picks.map(({ role, isBot }, i) => {
+    const list = [...cg.members.cache.filter((m) => m.user.bot === isBot && !m.roles.cache.has(role.id)).values()];
+    for (const m of list) queue.push({ m, rid: role.id, i });
+    return { name: role.name, total: list.length, ok: 0, fail: 0 };
+  });
+  const job = { running: true, stop: false, total: queue.length, done: 0, parts };
+  RD_JOBS.set(info.id, job);
+  res.json({ ok: true, job });
+
+  const reason = 'OPS: توزيع الرتب بواسطة ' + req.session.user.username;
+  (async () => {
+    for (const { m, rid, i } of queue) {
+      if (job.stop) break;
+      const k = `${info.id}:${m.id}:${rid}`;
+      RD_QUIET.set(k, Date.now() + 15 * 60000);
+      try { await m.roles.add(rid, reason); job.parts[i].ok++; }
+      catch (_) { job.parts[i].fail++; }
+      job.done++;
+      setTimeout(() => RD_QUIET.delete(k), 60000);
+    }
+    job.running = false;
+  })().catch((e) => { job.running = false; console.error('[rolesend]', e.message); });
+}));
+
+app.post('/api/guild/:id/rolesend/stop', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const job = RD_JOBS.get(info.id);
+  if (job) job.stop = true;
+  res.json({ ok: true });
+}));
+
+// ===================== الزاجل =====================
+const ZJ_DIR = path.resolve(DATA_DIR, 'ops-zajel');
+const ZJ_IMG_RE = /^up:([a-f0-9]{10}\.(?:png|jpg|gif|webp))$/;
+const ZJ_COOL = new Map();
+const ZJ_COOL_MS = 60000;
+
+function zjCfg(gid) {
+  const s = (db.settings[gid] || {}).zajel || {};
+  const id = (v) => (SNOW.test(String(v || '')) ? String(v) : '');
+  const img = (v) => (ZJ_IMG_RE.test(String(v || '')) ? String(v) : '');
+  return {
+    enabled: s.enabled === true, mode: s.mode === 'room' ? 'room' : 'dm',
+    panelChannel: id(s.panelChannel), roomChannel: id(s.roomChannel), reportChannel: id(s.reportChannel),
+    logo: img(s.logo), banner: img(s.banner), line: img(s.line),
+  };
+}
+const zjFile = (ref, name) => {
+  const m = ZJ_IMG_RE.exec(ref || '');
+  if (!m) return null;
+  const f = path.join(ZJ_DIR, m[1]);
+  return fs.existsSync(f) ? { attachment: f, name: name + path.extname(f) } : null;
+};
+function zjBtn(id, label, key, style = 2) {
+  const b = { type: 2, style, custom_id: id, label };
+  const e = cmdEmojis()[key];
+  if (e) b.emoji = gvEmo(e);
+  return b;
+}
+function zjCard(cfg, description) {
+  const embed = { color: 0xdc2626, title: `الزاجل ${cmdEmojis().zj_title || ''}`.trim(), description };
+  const files = [];
+  const logo = zjFile(cfg.logo, 'logo');
+  const banner = zjFile(cfg.banner, 'banner');
+  if (logo) { files.push(logo); embed.thumbnail = { url: 'attachment://' + logo.name }; }
+  if (banner) { files.push(banner); embed.image = { url: 'attachment://' + banner.name }; }
+  embed.footer = { text: 'في حال اكتشاف أي إساءة ستحاسب فوراً' };
+  return { embeds: [embed], files };
+}
+async function zjSendPanel(guild) {
+  const cfg = zjCfg(guild.id);
+  const ch = cfg.panelChannel && guild.channels.cache.get(cfg.panelChannel);
+  if (!ch) throw codeErr('bad_channel');
+  const m = await ch.send({
+    ...zjCard(cfg, 'أرسل رسالة بهوية مخفية لأي عضو. ما حد بيقدر يفتحها غير صاحبها.\nعند الإبلاغ بتظهر هوية المرسل للإدارة.'),
+    components: [{ type: 1, components: [zjBtn('zj:new', 'زاجل', 'zj_btn')] }],
+  });
+  const s = S(guild.id).zajel;
+  const old = s.panel;
+  s.panel = { ch: ch.id, msg: m.id };
+  dirty = true;
+  if (old) {
+    const oc = guild.channels.cache.get(old.ch);
+    if (oc) oc.messages.delete(old.msg).catch(() => {});
+  }
+}
+
+app.get('/api/guild/:id/zajel', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  res.json({ canManage: info.canManage, channels: textChannels(info.id), cfg: zjCfg(info.id) });
+}));
+
+app.put('/api/guild/:id/zajel', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = (req.body || {}).cfg;
+  if (!b || typeof b !== 'object') return res.status(400).json({ error: 'bad_value' });
+  const chans = new Set(textChannels(info.id).map((c) => c.id));
+  const next = { enabled: b.enabled === true, mode: b.mode === 'room' ? 'room' : 'dm' };
+  for (const k of ['panelChannel', 'roomChannel', 'reportChannel']) {
+    next[k] = String(b[k] || '');
+    if (next[k] && !chans.has(next[k])) return res.status(400).json({ error: 'bad_channel' });
+  }
+  for (const k of ['logo', 'banner', 'line']) {
+    next[k] = String(b[k] || '');
+    const m = ZJ_IMG_RE.exec(next[k]);
+    if (next[k] && (!m || !fs.existsSync(path.join(ZJ_DIR, m[1])))) return res.status(400).json({ error: 'bad_image' });
+  }
+  if (next.enabled && (!next.panelChannel || !next.reportChannel || (next.mode === 'room' && !next.roomChannel))) {
+    return res.status(400).json({ error: 'zj_missing' });
+  }
+  const old = zjCfg(info.id);
+  const panel = (S(info.id).zajel || {}).panel;
+  S(info.id).zajel = { ...next, panel };
+  dirty = true;
+  const changed = !old.enabled || !panel || ['panelChannel', 'logo', 'banner'].some((k) => old[k] !== next[k]);
+  if (next.enabled && changed) {
+    try { await zjSendPanel(client.guilds.cache.get(info.id)); }
+    catch (e) { return res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
+  }
+  res.json({ ok: true });
+}));
+
+app.post('/api/guild/:id/zajel/upload', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const v = (req.body || {}).image;
+  const ok = imgCheck(v, 5);
+  if (ok !== true || v === null) return res.status(400).json({ error: ok === true ? 'bad_image' : ok });
+  const m = /^data:image\/(png|jpeg|gif|webp);base64,(.+)$/.exec(v);
+  const name = crypto.randomBytes(5).toString('hex') + '.' + BG_EXT[m[1]];
+  fs.mkdirSync(ZJ_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ZJ_DIR, name), Buffer.from(m[2], 'base64'));
+  res.json({ ok: true, ref: 'up:' + name });
+}));
+
+app.get('/api/guild/:id/zajel/img/:name', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  if (!/^[a-f0-9]{10}\.(png|jpg|gif|webp)$/.test(req.params.name)) return res.status(404).end();
+  const f = path.join(ZJ_DIR, req.params.name);
+  if (!fs.existsSync(f)) return res.status(404).end();
+  res.sendFile(f);
+}));
+
+async function onZajelInteraction(i) {
+  try {
+    const id = i.customId || '';
+    if (!id.startsWith('zj:')) return;
+    const [, act, a, b] = id.split(':');
+    const say = (content, extra = {}) => (i.deferred ? i.editReply({ content, ...extra }) : i.reply({ content, flags: 64, ...extra }));
+
+    if (act === 'new') {
+      if (!i.guildId || !zjCfg(i.guildId).enabled) return await say('نظام الزاجل غير مفعّل.');
+      return await say('اختر العضو اللي بدك ترسل له:', {
+        components: [{ type: 1, components: [{ type: 5, custom_id: 'zj:to', placeholder: 'اختر عضو', min_values: 1, max_values: 1 }] }],
+      });
+    }
+    if (act === 'to') {
+      const to = i.values[0];
+      const user = i.users.get(to);
+      if (!user || user.bot || to === i.user.id) return await say('ما بتقدر ترسل لنفسك أو لبوت.');
+      const modal = new ModalBuilder().setCustomId('zj:send:' + to).setTitle('رسالة بهوية مخفية').addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('text').setLabel('الرسالة الموجهة').setStyle(TextInputStyle.Paragraph).setMaxLength(1500).setRequired(true)));
+      return await i.showModal(modal);
+    }
+    if (act === 'send') {
+      const guild = i.guild;
+      const cfg = guild && zjCfg(guild.id);
+      if (!cfg || !cfg.enabled) return await say('نظام الزاجل غير مفعّل.');
+      const key = `${guild.id}:${i.user.id}`;
+      const left = ZJ_COOL_MS - (Date.now() - (ZJ_COOL.get(key) || 0));
+      if (left > 0) return await say(`استنى ${Math.ceil(left / 1000)} ثانية قبل ما ترسل كمان زاجل.`);
+      await i.deferReply({ flags: 64 });
+      const text = i.fields.getTextInputValue('text').trim();
+      const member = await guild.members.fetch(a).catch(() => null);
+      if (!text || !member || member.user.bot) return await say('تعذر إرسال الرسالة.');
+      const store = dbk('zajel', guild.id);
+      const mid = newId();
+      const buttons = [zjBtn(`zj:open:${guild.id}:${mid}`, 'فتح الرسالة', 'zj_open'), zjBtn(`zj:rep:${guild.id}:${mid}`, 'إبلاغ', 'zj_report', 4)];
+      if (cfg.mode === 'room') buttons.push(zjBtn('zj:new', 'زاجل', 'zj_btn'));
+      const target = cfg.mode === 'room' ? guild.channels.cache.get(cfg.roomChannel) : member;
+      if (!target) return await say('روم الزاجل غير موجود، بلّغ الإدارة.');
+      store[mid] = { from: i.user.id, to: member.id, text, at: Date.now() };
+      dirty = true;
+      try {
+        await target.send({
+          content: `<@${member.id}>`, allowedMentions: { users: [member.id] },
+          ...zjCard(cfg, `رسالة من شخص مجهول مرسلة خصيصاً إلى <@${member.id}>` + (cfg.mode === 'dm' ? `\nمن سيرفر **${guild.name}**` : '')),
+          components: [{ type: 1, components: buttons }],
+        });
+      } catch (_) {
+        delete store[mid];
+        return await say('ما قدرت أوصل الرسالة (ممكن الخاص عنده مسكر).');
+      }
+      ZJ_COOL.set(key, Date.now());
+      const line = zjFile(cfg.line, 'line');
+      if (line) await target.send({ files: [line] }).catch(() => {});
+      const keys = Object.keys(store);
+      for (const old of keys.slice(0, Math.max(0, keys.length - 2000))) delete store[old];
+      return await say('تم إرسال الزاجل ✅');
+    }
+    if (act === 'open' || act === 'rep') {
+      const msg = dbr('zajel', a)[b];
+      if (!msg) return await say('هذه الرسالة لم تعد موجودة.');
+      if (i.user.id !== msg.to) {
+        return await say(act === 'open' ? 'الرسالة هذه ليست موجهة لك.' : 'فقط الشخص الموجهة إليه الرسالة يستطيع الإبلاغ عنها.');
+      }
+      if (act === 'open') return await say(msg.text, { allowedMentions: { parse: [] } });
+      if (msg.reported) return await say('تم الإبلاغ عن هذه الرسالة من قبل.');
+      await i.deferReply({ flags: 64 });
+      const guild = client.guilds.cache.get(a);
+      const ch = guild && guild.channels.cache.get(zjCfg(a).reportChannel);
+      if (!ch) return await say('روم البلاغات غير محدد، تواصل مع الإدارة.');
+      await ch.send({
+        embeds: [{
+          color: 0xdc2626, title: `${cmdEmojis().zj_report || ''} بلاغ زاجل`.trim(), description: msg.text,
+          fields: [{ name: 'المرسل', value: `<@${msg.from}> (${msg.from})` }, { name: 'المبلّغ', value: `<@${msg.to}> (${msg.to})` }],
+          timestamp: new Date(msg.at).toISOString(),
+        }],
+        allowedMentions: { parse: [] },
+      });
+      msg.reported = true;
+      dirty = true;
+      return await say('وصل بلاغك للإدارة ✅');
+    }
+  } catch (e) { console.error('[zajel]', e.message); }
 }
 function textChannels(gid) {
   const cg = client.guilds.cache.get(gid);
@@ -1753,7 +2031,7 @@ function attachLogs(client) {
   on(Events.GuildMemberUpdate, (o, n) => {
     const g = n.guild;
     if (o.partial) return;
-    const added = n.roles.cache.filter((r) => !o.roles.cache.has(r.id));
+    const added = n.roles.cache.filter((r) => !o.roles.cache.has(r.id) && !rdQuiet(g.id, n.id, r.id));
     const removed = o.roles.cache.filter((r) => !n.roles.cache.has(r.id));
     if (added.size || removed.size) {
       LX(g, 'roleassign', '🎭 تغيير رتب عضو',
@@ -1943,6 +2221,8 @@ function attachGuard(client) {
   on(Events.GuildMemberUpdate, (o, n) => {
     if (o.partial) return;
     const changed = n.roles.cache.size !== o.roles.cache.size || n.roles.cache.some((r) => !o.roles.cache.has(r.id));
+        const fresh = n.roles.cache.filter((r) => !o.roles.cache.has(r.id));
+    if (fresh.size && fresh.every((r) => rdQuiet(n.guild.id, n.id, r.id))) return;
     if (changed) return guardCheck(n.guild, 'memberRoles', AuditLogEvent.MemberRoleUpdate, n.id, 'تعديل رتب الأعضاء', [`**العضو المستهدف :** <@${n.id}>`]);
   });
 }
@@ -3139,6 +3419,10 @@ const CMD_EMO_ITEMS = [
   ['ng_loop', 'نغم: تكرار', '🔁'],
   ['ng_shuffle', 'نغم: خلط', '🔀'],
   ['ng_leave', 'نغم: مغادرة', '🚪'],
+    ['zj_title', 'الزاجل: العنوان', '🪶'],
+  ['zj_btn', 'الزاجل: زر زاجل', '🪶'],
+  ['zj_open', 'الزاجل: زر فتح الرسالة', '🔎'],
+  ['zj_report', 'الزاجل: زر الإبلاغ', '🚨'],
 ];// يضيف تلقائياً كل إيموجي موجود بكود البوت لقائمة الإيموجيات
 {
   const norm = (s) => s.replace(/\uFE0F/g, '');
@@ -3167,7 +3451,7 @@ function applyEmo(text) {
   const cur = cmdEmojis();
   const map = new Map();
   for (const [k, , def] of CMD_EMO_ITEMS) {
-    if (['gift', 'vipgift', 'clearwarn', 'clearlog'].includes(k) || k.startsWith('inf_') || k.startsWith('tops_') || k.startsWith('ng_')) continue;
+    if (['gift', 'vipgift', 'clearwarn', 'clearlog'].includes(k) || k.startsWith('inf_') || k.startsWith('tops_') || k.startsWith('ng_') || k.startsWith('zj_')) continue;
     const bare = def.replace(/\uFE0F/g, '');
     for (const v of new Set([def, bare, bare + '\uFE0F'])) if (!map.has(v)) map.set(v, cur[k]);
   }
@@ -15259,6 +15543,8 @@ const getLists = async () => {
       { id: 'chsync', label: 'تنظيم القنوات', ic: 'broom', href: `${base}/chsync` },
       { id: 'tempvoice', label: 'الروم المؤقت', ic: 'mic', href: `${base}/tempvoice` },
             { id: 'nagham', label: 'نغم (الموسيقى)', ic: 'music', href: `${base}/nagham`, badge: 'جديد' },
+                  { id: 'rolesend', label: 'توزيع الرتب', ic: 'rolesend', href: `${base}/rolesend`, badge: 'جديد' },
+      { id: 'zajel', label: 'زاجـــــل', ic: 'feather', href: `${base}/zajel`, badge: 'جديد' },
       { id: 'changelog', label: 'سجلات التحديثات', ic: 'clipboardList', href: `${base}/changelog` },
     ];
   }Object.assign(ICONS, {
@@ -15988,6 +16274,187 @@ function pageHidden(r) {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
+  }  // ===================== توزيع الرتب + الزاجل (الواجهة) =====================
+  Object.assign(ICONS, {
+    music: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+    feather: '<path d="M20 4C11 4 6 9 6 17v1M6 18l-3 3M6 17h6c5-2 8-7 8-13M9 13h8"/>',
+    rolesend: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M18 7v8M14 11h8"/>',
+  });
+  Object.assign(ERRS, {
+    rd_running: 'في توزيع شغال حالياً.',
+    rd_not_editable: 'رتبة البوت لازم تكون أعلى من الرتبة المختارة ومعه صلاحية Manage Roles.',
+    rd_above_you: 'ما بتقدر توزع رتبة أعلى من رتبتك أو بمستواها.',
+    rd_owner_only: 'الرتب ذات الصلاحيات الخطيرة بيوزعها مالك السيرفر فقط.',
+    rd_no_role: 'اختر رتبة للأعضاء أو للبوتات.',
+    zj_missing: 'حدد روم البنل وروم البلاغات (وروم الزاجل إذا اخترت الإرسال بروم).',
+  });
+
+  function pageRoleSend(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    let d = null, userRole = '', botRole = '';
+    const warn = el('div', { class: 'stack' });
+    const prog = el('div', { class: 'stack' });
+    const info = el('p', { class: 'muted' });
+    let startBtn = null;
+
+    function drawJob(job) {
+      if (startBtn) startBtn.disabled = !d.canManage || !!(job && job.running);
+      if (!job) return put(prog);
+      const pct = job.total ? Math.floor((job.done / job.total) * 100) : 100;
+      const bar = el('div', { style: `height:14px;width:${pct}%;border-radius:99px;transition:width .6s;background:repeating-linear-gradient(135deg,var(--accent) 0 10px,var(--accent-2) 10px 20px)` });
+      put(prog,
+        el('section', { class: 'panelc' },
+          el('div', { class: 'trow' }, el('h2', {}, job.running ? 'جاري التوزيع' : job.stop ? 'تم إيقاف التوزيع' : 'انتهى التوزيع ✅'), el('h2', {}, pct + '%')),
+          el('div', { style: 'background:#1b1c23;border-radius:99px;overflow:hidden' }, bar),
+          el('small', { class: 'muted' }, `${NF(job.done)} من ${NF(job.total)} · يتحدث حسب استجابة Discord`),
+          job.running ? el('button', { class: 'btn ghost small danger', type: 'button', onclick: () => apiSend('POST', `/api/guild/${gid}/rolesend/stop`).catch((e) => fl.show(errText(e), false)) }, 'إيقاف') : null),
+        el('section', { class: 'panelc' }, job.parts.map((p) =>
+          el('div', { class: 'trow' }, el('b', {}, p.name),
+            el('small', { class: 'muted' }, `نجح ${NF(p.ok)} من ${NF(p.total)}` + (p.fail ? ` · فشل ${NF(p.fail)}` : ''))))));
+    }
+    function poll() {
+      setTimeout(async () => {
+        if (!box.isConnected) return;
+        try {
+          const j = await api(`/api/guild/${gid}/rolesend/status`);
+          drawJob(j.job);
+          if (j.job && j.job.running) poll();
+        } catch (_) { poll(); }
+      }, 1500);
+    }
+    async function start(confirm) {
+      put(warn);
+      try {
+        const j = await apiSend('POST', `/api/guild/${gid}/rolesend`, { userRole, botRole, confirm });
+        if (j.needConfirm) {
+          return put(warn, el('section', { class: 'panelc' },
+            el('h2', {}, '⚠️ رتبة بصلاحيات حساسة'),
+            el('p', { class: 'muted' }, 'إعطاء هذه الصلاحيات للجميع ممكن يضر سيرفرك:'),
+            j.danger.map((x) => el('div', {}, el('b', {}, x.name), el('div', { style: 'color:#f87171' }, x.perms.join(', ')))),
+            el('div', { class: 'btnrow' },
+              el('button', { class: 'btn ghost', type: 'button', onclick: () => put(warn) }, 'إلغاء'),
+              el('button', { class: 'btn ghost danger', type: 'button', onclick: () => start(true) }, 'متأكد، وزّعها'))));
+        }
+        drawJob(j.job);
+        poll();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    function estimate() {
+      const find = (id) => d.roles.find((x) => x.id === id);
+      let n = 0;
+      if (userRole) n += Math.max(0, d.users - find(userRole).hasUsers);
+      if (botRole) n += Math.max(0, d.bots - find(botRole).hasBots);
+      info.textContent = userRole || botRole
+        ? `بتنضاف الرتبة لـ ${NF(n)} عضو، والوقت المتوقع تقريباً ${NF(Math.ceil(n / 60))} دقيقة`
+        : '';
+    }
+    const picker = (label, set) => {
+      const sel = el('select', { class: 'sel full', disabled: !d.canManage, 'aria-label': label },
+        el('option', { value: '' }, 'بدون'),
+        d.roles.filter((x) => x.editable).map((x) => el('option', { value: x.id }, (x.danger.length ? '⚠️ ' : '') + x.name)));
+      sel.addEventListener('change', () => { set(sel.value); put(warn); estimate(); });
+      return el('div', { class: 'stack tight' }, el('label', { class: 'flabel' }, label), sel);
+    };
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/rolesend`); } catch (e) { put(box, errorBox(load)); return; }
+      startBtn = el('button', { class: 'btn primary', type: 'button', disabled: !d.canManage, onclick: () => start(false) }, 'ابدأ التوزيع');
+      put(box,
+        el('p', { class: 'eyebrow' }, 'ROLE SENDER'),
+        el('h1', { class: 'greet' }, 'توزيع الرتب'),
+        fl,
+        el('section', { class: 'panelc' },
+          el('h2', {}, 'اختر الرتب'),
+          el('p', { class: 'muted' }, 'الرتبة تنضاف لكل عضو ما عنده إياها'),
+          picker('رتبة لكل الأعضاء', (v) => { userRole = v; }),
+          picker('رتبة لكل البوتات', (v) => { botRole = v; }),
+          info, startBtn),
+        warn, prog);
+      drawJob(d.job);
+      if (d.job && d.job.running) poll();
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
+  }
+
+  function pageZajel(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    let d = null, cfg = null, base = null, bar = null;
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/zajel`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg);
+      base = clone(cfg);
+      build();
+    }
+    async function save() {
+      try {
+        await apiSend('PUT', `/api/guild/${gid}/zajel`, { cfg });
+        base = clone(cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        bar.refresh();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    function select(label, key, options) {
+      const sel = el('select', { class: 'sel full', disabled: !d.canManage, 'aria-label': label },
+        options.map(([v, t]) => el('option', { value: v, selected: cfg[key] === v }, t)));
+      sel.addEventListener('change', () => { cfg[key] = sel.value; touch(); });
+      return el('section', { class: 'panelc' }, el('label', { class: 'flabel' }, label), sel);
+    }
+    function picker(label, key) {
+      const holder = el('div', { class: 'stack tight' });
+      const file = el('input', { type: 'file', accept: IMG_OK.join(','), class: 'hidden' });
+      const draw = () => {
+        const v = cfg[key];
+        put(holder, file,
+          v ? el('img', { class: 'upprev', src: `/api/guild/${gid}/zajel/img/${v.slice(3)}`, alt: '' }) : el('small', { class: 'muted' }, 'لا توجد صورة'),
+          el('div', { class: 'btnrow' },
+            el('button', { class: 'btn ghost small', type: 'button', disabled: !d.canManage, onclick: () => file.click() }, icon('upload'), v ? 'تغيير الصورة' : 'رفع صورة'),
+            v ? el('button', { class: 'btn ghost small danger', type: 'button', disabled: !d.canManage, onclick: () => { cfg[key] = ''; draw(); touch(); } }, icon('trash'), 'إزالة') : null));
+      };
+      file.addEventListener('change', async () => {
+        const f = file.files[0];
+        file.value = '';
+        if (!f) return;
+        try {
+          const j = await apiSend('POST', `/api/guild/${gid}/zajel/upload`, { image: await readImage(f, 5) });
+          cfg[key] = j.ref; draw(); touch();
+        } catch (e) { fl.show(errText(e), false); }
+      });
+      draw();
+      return el('section', { class: 'panelc' }, el('label', { class: 'flabel' }, label), holder);
+    }
+    function build() {
+      const chans = [['', '# اختر الروم...'], ...d.channels.map((c) => [c.id, '# ' + c.name])];
+      const sw = toggle(cfg.enabled, (v) => { cfg.enabled = v; touch(); }, !d.canManage);
+      sw.classList.add('green');
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'ZAJEL'),
+        el('h1', { class: 'greet' }, 'زاجـــــل 🪶'),
+        el('p', { class: 'lead' }, 'رسائل بهوية مخفية، ما بيفتحها ولا بيبلغ عنها غير الشخص الموجهة إليه.'),
+        fl,
+        el('section', { class: 'panelc masterc' }, el('div', { class: 'trow' },
+          el('div', { class: 'mrow' }, el('span', { class: 'mico' }, icon('feather')), el('h2', {}, 'تفعيل الزاجل')), sw)),
+        select('وين يوصل الزاجل؟', 'mode', [['dm', 'على الخاص'], ['room', 'في روم بالسيرفر']]),
+        select('روم البنل', 'panelChannel', chans),
+        select('روم وصول الزاجل (إذا اخترت روم)', 'roomChannel', chans),
+        select('روم البلاغات', 'reportChannel', chans),
+        picker('اللوقو الصغير', 'logo'),
+        picker('صورة البنل', 'banner'),
+        picker('الخط بعد كل رسالة', 'line'),
+        bar.node);
+      bar.refresh();
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
   }
   function guildPage(r) {
     switch (r.page) {
@@ -16015,6 +16482,8 @@ function pageHidden(r) {
       case 'chsync': return pageChannelSync(r);
       case 'tempvoice': return pageTempVoice(r);
             case 'nagham': return pageNagham(r);
+                  case 'rolesend': return pageRoleSend(r);
+      case 'zajel': return pageZajel(r);
       case 'vent': return pageVent(r);
       case 'tickets': return pageTickets(r);
             case 'tktlog': return pageTktLog(r);
