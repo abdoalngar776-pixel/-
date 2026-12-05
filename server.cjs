@@ -6552,6 +6552,7 @@ async function ngPlayNext(gid) {
   st.current = next;
   try {
     let resource;
+    next.url = String(next.url).replace(/[\u200B-\u200F\u202A-\u202E\s]+/g, '').replace(/^(?!https?:\/\/)(www\.|youtu|m\.youtube)/i, 'https://$1');
     console.log('[nagham] url =', JSON.stringify(next.url));
     if (pdl) {
       try {
@@ -6663,7 +6664,8 @@ async function onNaghamShortcut(msg) {
   if (!msg.guildId || !msg.author || msg.author.bot || !msg.content) return;
   const cfg = ngCfg(msg.guildId);
   if (!cfg.enabled || !cfg.shortcut) return;
-  const [w, url] = msg.content.trim().split(/\s+/);
+  const [w, ...rest] = msg.content.trim().split(/\s+/);
+  const url = rest.join(' ');
   if (w.toLowerCase() !== cfg.shortcut.toLowerCase() || !url) return;
   const m = msg.member || await msg.guild.members.fetch(msg.author.id).catch(() => null);
   if (!m) return;
