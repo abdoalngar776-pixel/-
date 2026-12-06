@@ -983,7 +983,7 @@ const CL_SEC = {
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
   autoline: 'الخط التلقائي', autoreact: 'التفاعل التلقائي', autotops: 'نظام التوبات', levels: 'نظام المستويات', embeds: 'إيمبد',
   vent: 'نظام الفضفضة', chsync: 'تنظيم القنوات', tempvoice: 'الروم المؤقت', tickets: 'التذاكر', tkshort: 'اختصارات التذاكر',
-  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', shifts: 'جدول المناوبات',
+  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',
 };
 const CL_SKIP = new Set(['upload', 'embimg', 'test', 'bg']);
 app.use('/api/guild/:id', (req, res, next) => {
@@ -9922,6 +9922,295 @@ async function onLeaveInteraction(i) {
   }
   const u = await client.users.fetch(x.uid).catch(() => null);
   if (u) u.send(ok ? `✅ تم قبول إجازتك (${x.days} يوم) في سيرفر **${i.guild.name}**.` : `❌ تم رفض طلب إجازتك في سيرفر **${i.guild.name}**.`).catch(() => {});
+  // ===================== مركز الموافقات =====================
+const APV_TYPES = { role: 'ترقية / رتبة', sensitive: 'رتبة حساسة', longban: 'حظر طويل' };
+const apvStore = (gid) => dbk('approvals', gid);
+
+// يعيد فحص صلاحيات صاحب الطلب قبل التنفيذ. يرجّع نص الخطأ أو null
+async function apvCheck(guild, r) {
+  const m = await guild.members.fetch(r.by).catch(() => null);
+  if (!m) return 'صاحب الطلب غادر السيرفر.';
+  const owner = guild.ownerId === m.id, P = PermissionFlagsBits;
+  if (r.type === 'longban') {
+    if (!owner && !m.permissions.has(P.BanMembers)) return 'صاحب الطلب ما عاد عنده صلاحية الحظر.';
+    if (r.target === guild.ownerId || r.target === r.by) return 'ما ينفع حظر هذا العضو.';
+    const t = await guild.members.fetch(r.target).catch(() => null);
+    if (t && !owner && t.roles.highest.position >= m.roles.highest.position) return 'رتبة العضو المستهدف صارت أعلى من أو تساوي رتبة صاحب الطلب.';
+    if (t && !t.bannable) return 'البوت ما يقدر يحظر هذا العضو.';
+    return null;
+  }
+  if (!owner && !m.permissions.has(P.ManageRoles)) return 'صاحب الطلب ما عاد عنده صلاحية إدارة الرتب.';
+  const role = guild.roles.cache.get(r.role);
+  if (!role || role.managed || role.id === guild.id) return 'الرتبة غير صالحة أو انحذفت.';
+  if (!role.editable) return 'رتبة البوت لازم تكون أعلى من هذي الرتبة.';
+  if (!owner && role.position >= m.roles.highest.position) return 'الرتبة صارت أعلى من أو تساوي رتبة صاحب الطلب.';
+  const t = await guild.members.fetch(r.target).catch(() => null);
+  if (!t) return 'العضو المستهدف مو بالسيرفر.';
+  if (arr(dbr('rblock', guild.id)[t.id]).includes(role.id)) return 'الرتبة محظورة على العضو (rblock).';
+  return null;
+}
+async function apvExec(guild, r, reviewer) {
+  if (r.type === 'longban') {
+    await applyBan(guild, reviewer, { id: r.target, user: { username: r.target } }, r.days ? r.days * 864e5 : 0, r.reason);
+  } else {
+    const t = await guild.members.fetch(r.target);
+    await t.roles.add(r.role, 'OPS: approval by ' + reviewer.user.tag);
+  }
+}
+async function apvDecide(guild, r, reviewerUser, action) {
+  if (r.status !== 'pending') throw codeErr('apv_done');
+  if (r.by === reviewerUser.id) throw codeErr('apv_self');
+  const reviewer = await guild.members.fetch(reviewerUser.id).catch(() => null);
+  if (!reviewer) throw codeErr('bad_value');
+  if (r.status !== 'pending') throw codeErr('apv_done');
+  r.status = 'working';
+  r.reviewer = reviewer.id; r.doneAt = Date.now();
+  if (action === 'reject') r.status = 'rejected';
+  else {
+    const err = await apvCheck(guild, r);
+    if (err) { r.status = 'failed'; r.err = err; }
+    else {
+      try { await apvExec(guild, r, reviewer); r.status = 'approved'; }
+      catch (e) { r.status = 'failed'; r.err = discordMsg(e); }
+    }
+  }
+  dirty = true;
+  const txt = r.status === 'approved' ? `✅ تمت الموافقة على طلبك (${APV_TYPES[r.type]}) بسيرفر **${guild.name}**`
+    : r.status === 'rejected' ? `❌ تم رفض طلبك (${APV_TYPES[r.type]}) بسيرفر **${guild.name}**`
+    : `⚠️ فشل تنفيذ طلبك (${APV_TYPES[r.type]}) بسيرفر **${guild.name}**: ${r.err}`;
+  client.users.fetch(r.by).then((u) => u.send(txt)).catch(() => {});
+  return r;
+}
+
+app.get('/api/guild/:id/approvals', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id), me = req.session.user.id;
+  const st = ['pending', 'approved', 'rejected', 'failed'].includes(req.query.status) ? req.query.status : 'all';
+  const all = Object.values(apvStore(info.id)).sort((a, b) => b.at - a.at);
+  const counts = { pending: 0, approved: 0, rejected: 0, failed: 0 };
+  const pendingByType = { role: 0, sensitive: 0, longban: 0 };
+  for (const r of all) {
+    if (has(counts, r.status)) counts[r.status]++;
+    if (r.status === 'pending' && r.by !== me && has(pendingByType, r.type)) pendingByType[r.type]++;
+  }
+  const nm = async (id) => { if (!id) return ''; const u = await getUser(id); return u ? u.globalName || u.username : 'مستخدم'; };
+  const list = await Promise.all(all.filter((r) => st === 'all' || r.status === st).slice(0, 200).map(async (r) => ({
+    id: r.id, type: r.type, typeName: APV_TYPES[r.type] || r.type, by: r.by, byName: await nm(r.by), targetName: await nm(r.target),
+    role: r.role ? ((cg.roles.cache.get(r.role) || {}).name || 'رتبة محذوفة') : '', days: r.days || 0, reason: r.reason, at: r.at,
+    status: r.status, err: r.err || '', reviewerName: await nm(r.reviewer), doneAt: r.doneAt || 0,
+  })));
+  res.json({ canManage: info.canManage, me, types: APV_TYPES, counts, pendingByType, list });
+}));
+app.post('/api/guild/:id/approvals/bulk', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = req.body || {}, me = req.session.user.id;
+  if (!['approve', 'reject'].includes(b.action) || (b.type && !has(APV_TYPES, b.type))) return res.status(400).json({ error: 'bad_value' });
+  const cg = client.guilds.cache.get(info.id);
+  const pend = Object.values(apvStore(info.id)).filter((r) => r.status === 'pending' && (!b.type || r.type === b.type));
+  const mine = pend.filter((r) => r.by === me).length;
+  let done = 0;
+  for (const r of pend.filter((x) => x.by !== me).sort((a, c) => a.at - c.at).slice(0, 50)) {
+    try { await apvDecide(cg, r, req.session.user, b.action); done++; } catch (_) {}
+  }
+  res.json({ ok: true, done, skipped: mine });
+}));
+app.post('/api/guild/:id/approvals/:rid/decide', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const r = apvStore(info.id)[req.params.rid];
+  const action = (req.body || {}).action;
+  if (!r) return res.status(404).json({ error: 'not_found' });
+  if (!['approve', 'reject'].includes(action)) return res.status(400).json({ error: 'bad_value' });
+  try { await apvDecide(client.guilds.cache.get(info.id), r, req.session.user, action); }
+  catch (e) { if (e.code) return res.status(400).json({ error: e.code }); throw e; }
+  res.json({ ok: true, status: r.status });
+}));
+
+// ---------- /request ----------
+const APV_CMD = {
+  name: 'request', description: 'طلب موافقة (ترقية / رتبة حساسة / حظر طويل)', dmPermission: false,
+  options: [
+    { type: 3, name: 'type', description: 'نوع الطلب', required: true, choices: [{ name: 'ترقية / رتبة', value: 'role' }, { name: 'حظر طويل', value: 'longban' }] },
+    { type: 6, name: 'user', description: 'العضو المستهدف', required: true },
+    { type: 3, name: 'reason', description: 'السبب', required: true, maxLength: 300 },
+    { type: 8, name: 'role', description: 'الرتبة (للترقية)', required: false },
+    { type: 4, name: 'days', description: 'مدة الحظر بالأيام (0 = دائم)', required: false, minValue: 0, maxValue: 3650 },
+  ],
+};
+async function onApprovalInteraction(i) {
+  if (!i.guildId || !i.isChatInputCommand || !i.isChatInputCommand() || i.commandName !== 'request') return;
+  await i.deferReply({ flags: 64 });
+  const say3 = (t) => i.editReply({ content: t });
+  const kind = i.options.getString('type', true), user = i.options.getUser('user', true), reason = i.options.getString('reason', true);
+  const roleOpt = i.options.getRole('role'), days = i.options.getInteger('days') || 0;
+  if (user.bot || user.id === i.user.id) return void (await say3('⚠️ ما ينفع تطلب على هذا العضو.'));
+  let type = kind, roleId = null;
+  if (kind === 'role') {
+    const role = roleOpt && i.guild.roles.cache.get(roleOpt.id);
+    if (!role) return void (await say3('⚠️ اختر الرتبة.'));
+    roleId = role.id;
+    if (DANGER_PERMS.some((p) => role.permissions.has(PermissionFlagsBits[p]))) type = 'sensitive';
+  }
+  const r = { id: newId(), type, by: i.user.id, target: user.id, role: roleId, days: type === 'longban' ? days : 0, reason, at: Date.now(), status: 'pending' };
+  const err = await apvCheck(i.guild, r);
+  if (err) return void (await say3('⚠️ ' + err));
+  const store = apvStore(i.guildId);
+  const keys = Object.keys(store);
+  if (keys.length > 1000) for (const k of keys.sort((a, b) => store[a].at - store[b].at).slice(0, keys.length - 1000)) delete store[k];
+  store[r.id] = r; dirty = true;
+  await say3('✅ انرسل الطلب لمركز الموافقات.');
+}
+
+// ===================== مهام الفريق + لوحة الفريق =====================
+const WK_PRI = ['low', 'normal', 'high', 'urgent'];
+const WK = { tasks: { store: 'teamtasks', cols: ['todo', 'doing', 'done'] }, board: { store: 'teamboard', cols: ['active', 'archive'] } };
+const wkList = (gid, k) => dbk(WK[k].store, gid);
+function tskCfg(gid) {
+  const n = parseInt(((db.settings[gid] || {}).tasks || {}).remindHours, 10);
+  return { remindHours: n >= 0 && n <= 720 ? n : 24 };
+}
+function brdCfg(gid) {
+  const s = (db.settings[gid] || {}).board || {};
+  const id = (v) => (SNOW.test(String(v || '')) ? String(v) : null);
+  return { channel: id(s.channel), role: id(s.role) };
+}
+const wkCfg = (gid, k) => (k === 'tasks' ? tskCfg(gid) : brdCfg(gid));
+
+function wkClean(k, b, old) {
+  const bad = (c) => { throw codeErr(c); };
+  const title = String(b.title == null ? '' : b.title).trim();
+  if (!title || title.length > 120) bad('wk_title');
+  const details = String(b.details == null ? '' : b.details).trim();
+  if (details.length > 2000) bad('bad_text');
+  let owner = null;
+  if (b.owner) { if (!SNOW.test(String(b.owner))) bad('bad_value'); owner = String(b.owner); }
+  const t2 = (v) => {
+    if (v === null || v === undefined || v === '') return 0;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 4e12) bad('bad_value');
+    return Math.floor(n);
+  };
+  const it = {
+    id: old ? old.id : newId(), title, details,
+    status: WK[k].cols.includes(b.status) ? b.status : WK[k].cols[0],
+    priority: WK_PRI.includes(b.priority) ? b.priority : 'normal',
+    owner, due: t2(b.due), pinned: b.pinned === true,
+    by: old ? old.by : null, at: old ? old.at : Date.now(),
+  };
+  if (k === 'board') it.publishAt = t2(b.publishAt);
+  if (old) {
+    const same = old.due === it.due;
+    it.rem = same ? old.rem : 0; it.ovd = same ? old.ovd : 0;
+    it.msg = old.msg || null; it.pub = old.pub || 0;
+  }
+  return it;
+}
+async function wkBuild(req, res, info, k, old) {
+  let it;
+  try { it = wkClean(k, req.body || {}, old); }
+  catch (e) { if (e.code) { res.status(400).json({ error: e.code }); return null; } throw e; }
+  if (it.owner && !(await client.guilds.cache.get(info.id).members.fetch(it.owner).catch(() => null))) { res.status(400).json({ error: 'bad_value' }); return null; }
+  return it;
+}
+
+async function brdPublish(guild, it) {
+  const c = brdCfg(guild.id);
+  const ch = c.channel && guild.channels.cache.get(c.channel);
+  if (!ch || typeof ch.send !== 'function') return false;
+  const urgent = it.priority === 'urgent';
+  const PL = { low: 'منخفضة', normal: 'عادية', high: 'عالية', urgent: 'عاجلة' };
+  const e = new EmbedBuilder().setColor(urgent ? 0xef4444 : 0x2b2d31)
+    .setTitle((it.pinned ? '📌 ' : '') + cut(it.title, 200))
+    .setDescription(cut(it.details || '—', 3500))
+    .addFields({ name: 'الأولوية', value: PL[it.priority], inline: true })
+    .setTimestamp();
+  if (it.owner) e.addFields({ name: 'المسؤول', value: `<@${it.owner}>`, inline: true });
+  if (it.due) e.addFields({ name: 'الموعد النهائي', value: ts(it.due, 'F'), inline: true });
+  const mention = urgent && c.role ? `<@&${c.role}>` : undefined;
+  const m = await ch.send({ content: mention, embeds: [e], allowedMentions: { roles: mention ? [c.role] : [] } }).catch(() => null);
+  if (!m) return false;
+  it.pub = Date.now(); it.msg = m.id; dirty = true;
+  if (it.pinned) m.pin().catch(() => {});
+  return true;
+}
+async function brdDue(guild, it) {
+  if (!guild || it.status !== 'active' || it.pub) return;
+  if (it.publishAt && it.publishAt > Date.now()) return;
+  await brdPublish(guild, it);
+}
+const wkDm = (uid, text) => client.users.fetch(uid).then((u) => u.send(text)).catch(() => {});
+async function wkSweep(guild) {
+  const now = Date.now(), T = tskCfg(guild.id);
+  for (const t of Object.values((db.teamtasks && db.teamtasks[guild.id]) || {})) {
+    if (t.status === 'done' || !t.owner || !t.due) continue;
+    if (t.due < now) {
+      if (!t.ovd) { t.ovd = 1; dirty = true; wkDm(t.owner, `⏰ مهمتك **${cut(t.title, 100)}** تجاوزت الموعد بسيرفر **${guild.name}**.`); }
+    } else if (T.remindHours && t.due - now <= T.remindHours * 36e5 && !t.rem) {
+      t.rem = 1; dirty = true;
+      wkDm(t.owner, `🔔 تذكير: مهمتك **${cut(t.title, 100)}** موعدها ${ts(t.due, 'R')} بسيرفر **${guild.name}**.`);
+    }
+  }
+  for (const p of Object.values((db.teamboard && db.teamboard[guild.id]) || {})) await brdDue(guild, p);
+}
+
+for (const k of Object.keys(WK)) {
+  const base = '/api/guild/:id/' + k;
+  app.get(base, auth, wrap(async (req, res) => {
+    const info = await ctxGuild(req, res); if (!info) return;
+    const cg = client.guilds.cache.get(info.id);
+    let st = await stfMembers(cg);
+    if (!st.length) st = [...cg.members.cache.values()].filter((m) => !m.user.bot && m.permissions.has(PermissionFlagsBits.ManageMessages));
+    const staff = st.map((m) => ({ id: m.id, name: stfName(m) })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
+    const items = await Promise.all(Object.values(wkList(info.id, k)).map(async (it) => {
+      const u = it.owner ? await getUser(it.owner) : null;
+      return { ...it, ownerName: u ? u.globalName || u.username : '' };
+    }));
+    res.json({ canManage: info.canManage, staff, channels: textChannels(info.id), roles: roleList(info.id), cfg: wkCfg(info.id, k), items });
+  }));
+  app.put(base + '/cfg', auth, wrap(async (req, res) => {
+    const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+    const b = (req.body || {}).cfg;
+    if (!b || typeof b !== 'object') return res.status(400).json({ error: 'bad_value' });
+    if (k === 'tasks') {
+      const n = parseInt(b.remindHours, 10);
+      if (!(n >= 0 && n <= 720)) return res.status(400).json({ error: 'bad_value' });
+      S(info.id).tasks = { remindHours: n };
+    } else {
+      const ch = b.channel ? String(b.channel) : null;
+      if (ch && !textChannels(info.id).some((c) => c.id === ch)) return res.status(400).json({ error: 'bad_channel' });
+      const role = b.role ? String(b.role) : null;
+      if (role && !roleList(info.id).some((r) => r.id === role)) return res.status(400).json({ error: 'bad_role' });
+      S(info.id).board = { channel: ch, role };
+    }
+    dirty = true;
+    res.json({ ok: true });
+  }));
+  app.post(base, auth, wrap(async (req, res) => {
+    const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+    const store = wkList(info.id, k);
+    if (Object.keys(store).length >= 500) return res.status(400).json({ error: 'limit_reached' });
+    const it = await wkBuild(req, res, info, k, null); if (!it) return;
+    it.by = req.session.user.id;
+    store[it.id] = it; dirty = true;
+    if (k === 'board') await brdDue(client.guilds.cache.get(info.id), it);
+    res.json({ ok: true });
+  }));
+  app.put(base + '/:tid', auth, wrap(async (req, res) => {
+    const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+    const store = wkList(info.id, k), old = store[req.params.tid];
+    if (!old) return res.status(404).json({ error: 'not_found' });
+    const it = await wkBuild(req, res, info, k, old); if (!it) return;
+    store[old.id] = it; dirty = true;
+    if (k === 'board') await brdDue(client.guilds.cache.get(info.id), it);
+    res.json({ ok: true });
+  }));
+  app.delete(base + '/:tid', auth, wrap(async (req, res) => {
+    const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+    const store = wkList(info.id, k);
+    if (!store[req.params.tid]) return res.status(404).json({ error: 'not_found' });
+    delete store[req.params.tid]; dirty = true;
+    res.json({ ok: true });
+  }));
+}
 }// ---------- جدول المناوبات ----------
 const SHF_DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 const SHF_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -10129,6 +10418,7 @@ async function staffSweep() {
       if (rc.digestChannel && hour === rc.digestHour && done.day !== day) { done.day = day; dirty = true; await radarDigest(guild); }
       await leaSweep(guild);
             await shfSweep(guild);
+                  await wkSweep(guild);
     } catch (e) { console.error('[staff]', e.message); }
   }
 }
@@ -10137,10 +10427,12 @@ function attachStaff(client) {
   client.once(Events.ClientReady, async (c) => {
     try { await c.application.commands.create(LEA_CMD); } catch (e) { console.error('[leave] register:', e.message); }
         try { await c.application.commands.create(SHF_CMD); } catch (e) { console.error('[shifts] register:', e.message); }
+            try { await c.application.commands.create(APV_CMD); } catch (e) { console.error('[request] register:', e.message); }
     staffSweep().catch(() => {});
   });
   client.on(Events.InteractionCreate, (i) => { onLeaveInteraction(i).catch((e) => console.error('[leave]', e.message)); });
     client.on(Events.InteractionCreate, (i) => { onShiftsInteraction(i).catch((e) => console.error('[shifts]', e.message)); });
+      client.on(Events.InteractionCreate, (i) => { onApprovalInteraction(i).catch((e) => console.error('[request]', e.message)); });
 }
 setInterval(() => staffSweep().catch(() => {}), 30000);
 app.listen(PORT, () => console.log(`OPS COIN site running on http://localhost:${PORT}`));
@@ -16190,6 +16482,9 @@ const getLists = async () => {
         { id: 'staff', label: 'الطاقم', ic: 'users', href: `${base}/staff` },
         { id: 'leaves', label: 'الإجازات', ic: 'palm', href: `${base}/leaves` },
                 { id: 'shifts', label: 'جدول المناوبات', ic: 'clock', href: `${base}/shifts` },
+                        { id: 'approvals', label: 'مركز الموافقات', ic: 'checkcircle', href: `${base}/approvals` },
+        { id: 'tasks', label: 'مهام الفريق', ic: 'clipboardCheck', href: `${base}/tasks` },
+        { id: 'board', label: 'لوحة الفريق', ic: 'chat', href: `${base}/board` },
       ] },
       { id: 'welcome', label: 'الترحيب والمغادرة', ic: 'userplus', href: `${base}/welcome` },
       { id: 'autoroles', label: 'الرتب التلقائية', ic: 'userplus', href: `${base}/autoroles` },
@@ -17568,7 +17863,282 @@ function pageHidden(r) {
     }
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
+    return box;  // ---------------- مركز الموافقات ----------------
+  Object.assign(ICONS, { inbox: '<path d="M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 13h5l1 3h6l1-3h5"/>' });
+  Object.assign(ERRS, {
+    wk_title: 'اكتب العنوان (حتى 120 حرف).',
+    apv_self: 'ما بتقدر تراجع طلبك بنفسك.',
+    apv_done: 'هذا الطلب تمت معالجته.',
+  });
+  function pageApprovals(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    const ST = [['pending', 'بالانتظار'], ['approved', 'مقبولة'], ['rejected', 'مرفوضة'], ['failed', 'فشلت'], ['all', 'الكل']];
+    const SB = { pending: ['بالانتظار', 'warn'], approved: ['مقبولة', 'on'], rejected: ['مرفوضة', 'off'], failed: ['فشلت', 'off'] };
+    const dt = (t) => new Date(t).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+    let d = null, st = 'pending', type = '';
+    const tabsBox = el('div', { class: 'fchips' }), bulk = el('div', { class: 'stack tight' }), out = el('div', { class: 'stack' });
+    const row = (a, b) => el('div', { class: 'arow' }, el('span', {}, a), el('b', {}, b));
+
+    async function fetchData() { d = await api(`/api/guild/${gid}/approvals?status=${st}`); }
+    async function reload() {
+      try { await fetchData(); } catch (e) { return fl.show(errText(e), false); }
+      drawAll();
+    }
+    async function decide(x, action) {
+      try { await apiSend('POST', `/api/guild/${gid}/approvals/${x.id}/decide`, { action }); fl.show(action === 'approve' ? 'تمت المعالجة ✅' : 'تم الرفض'); }
+      catch (e) { fl.show(errText(e), false); }
+      reload();
+    }
+    async function bulkDo(action, n) {
+      const yes = await confirmModal({ title: action === 'approve' ? 'موافقة جماعية' : 'رفض جماعي', text: `سيتم معالجة ${AR(n)} طلب (حتى 50 بالمرة). هل أنت متأكد؟`, okText: 'تأكيد', cancelText: 'إلغاء' });
+      if (!yes) return;
+      try {
+        const j = await apiSend('POST', `/api/guild/${gid}/approvals/bulk`, { action, type });
+        fl.show(`تمت معالجة ${AR(j.done)} طلب` + (j.skipped ? ` (تخطّيت ${AR(j.skipped)} من طلباتك)` : ''));
+      } catch (e) { fl.show(errText(e), false); }
+      reload();
+    }
+    const card = (x) => {
+      const s = SB[x.status] || SB.failed, mine = x.by === d.me, ro = !d.canManage;
+      return el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' }, el('b', {}, x.typeName), el('span', { class: 'stbadge ' + s[1] }, s[0])),
+        row('صاحب الطلب', x.byName), row('العضو المستهدف', x.targetName),
+        x.role ? row('الرتبة', x.role) : null,
+        x.type === 'longban' ? row('مدة الحظر', x.days ? `${AR(x.days)} يوم` : 'دائم') : null,
+        el('small', { class: 'muted' }, 'السبب: ' + x.reason),
+        el('small', { class: 'muted' }, dt(x.at)),
+        x.status === 'failed' && x.err ? el('small', { class: 'errt' }, x.err) : null,
+        x.reviewerName ? el('small', { class: 'muted' }, 'المراجع: ' + x.reviewerName) : null,
+        x.status === 'pending'
+          ? el('div', { class: 'btnrow' },
+              el('button', { class: 'btn primary small', type: 'button', disabled: ro || mine, onclick: () => decide(x, 'approve') }, icon('check'), 'موافقة'),
+              el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro || mine, onclick: () => decide(x, 'reject') }, 'رفض'),
+              mine ? el('small', { class: 'muted' }, 'ما بتقدر تراجع طلبك بنفسك') : null)
+          : null);
+    };
+    function drawAll() {
+      put(tabsBox, ST.map(([k, t]) => el('button', { type: 'button', class: 'fchip' + (st === k ? ' on' : ''), onclick: () => { st = k; reload(); } },
+        t + (k !== 'all' ? ` (${AR(d.counts[k] || 0)})` : ''))));
+      const n = type ? (d.pendingByType[type] || 0) : Object.values(d.pendingByType).reduce((a, b) => a + b, 0);
+      put(bulk,
+        el('button', { class: 'btn primary wide', type: 'button', disabled: !d.canManage || !n, onclick: () => bulkDo('approve', n) }, `موافقة جماعية (${AR(n)})`),
+        el('button', { class: 'btn ghost wide danger', type: 'button', disabled: !d.canManage || !n, onclick: () => bulkDo('reject', n) }, `رفض جماعي (${AR(n)})`));
+      const l = d.list.filter((x) => !type || x.type === type);
+      put(out, l.length ? l.map(card) : el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, icon('checkcircle')), el('h3', {}, 'ما فيه طلبات هنا.')));
+    }
+    async function init() {
+      try { await fetchData(); } catch (e) { put(box, errorBox(init)); return; }
+      const typeSel = el('select', { class: 'sel full', 'aria-label': 'النوع' },
+        el('option', { value: '' }, '— بدون —'), Object.entries(d.types).map(([k, v]) => el('option', { value: k }, v)));
+      typeSel.addEventListener('change', () => { type = typeSel.value; drawAll(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'الأمان ‹ إدارة الطاقم'),
+        el('h1', { class: 'greet' }, 'مركز الموافقات'),
+        el('p', { class: 'lead' }, 'الترقيات والحظر الطويل والرتب الحساسة والإعدادات الحرجة'),
+        fl,
+        !d.canManage ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر للمراجعة.') : null,
+        el('section', { class: 'panelc' },
+          el('p', { class: 'muted' }, 'قبل التنفيذ يعيد النظام فحص صلاحيات صاحب الطلب — لو تغيّر شي، الطلب يفشل بدل ما ينفذ. وما أحد يراجع طلبه بنفسه.'),
+          el('small', { class: 'muted' }, 'الطلبات تنرسل من ديسكورد بأمر /request'),
+          tabsBox,
+          el('label', { class: 'flabel' }, 'النوع'), typeSel,
+          bulk, out));
+      drawAll();
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    init();
     return box;
+  }
+
+  // ---------------- مهام الفريق + لوحة الفريق ----------------
+  const WKC = {
+    tasks: {
+      title: 'مهام الفريق', lead: 'لوحة عمل مشتركة: مسؤول وأولوية وموعد وحالة لكل مهمة',
+      heroTag: 'مساحة عمل السيرفر', heroTitle: 'من الفكرة إلى الإنجاز.',
+      heroText: 'وزّع العمل، حدد الأولويات، وتابع كل مهمة مع فريقك. البوت يذكّر المسؤول في الخاص قبل الموعد وينبّهه عند التجاوز.',
+      newBtn: '+ مهمة جديدة', modalNew: 'مهمة جديدة', modalEdit: 'تعديل المهمة',
+      cols: [['todo', 'للتنفيذ'], ['doing', 'قيد العمل'], ['done', 'مكتملة']],
+    },
+    board: {
+      title: 'لوحة الفريق', lead: 'إعلانات وملاحظات مثبتة لجميع مديري السيرفر',
+      heroTag: 'مساحة عمل السيرفر', heroTitle: 'كل الفريق على نفس الصفحة.',
+      heroText: 'شارك التعليمات والتحديثات، وثبّت المهم في مكان واحد. المنشورات النشطة تنشر في روم الطاقم في ديسكورد — فورًا أو في الموعد المجدول.',
+      newBtn: '+ منشور جديد', modalNew: 'منشور جديد', modalEdit: 'تعديل المنشور',
+      cols: [['active', 'منشورات نشطة'], ['archive', 'الأرشيف']],
+    },
+  };
+  function pageWork(r, kind) {
+    const gid = r.gid, K = WKC[kind], base = `/api/guild/${gid}/${kind}`;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    const PRI = [['low', 'منخفضة'], ['normal', 'عادية'], ['high', 'عالية'], ['urgent', 'عاجلة']];
+    const W = { urgent: 3, high: 2, normal: 1, low: 0 };
+    const plabel = (v) => (PRI.find((p) => p[0] === v) || PRI[1])[1];
+    const dt = (t) => new Date(t).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+    const toLocal = (ms) => { if (!ms) return ''; const o = new Date(ms - new Date(ms).getTimezoneOffset() * 6e4); return o.toISOString().slice(0, 16); };
+    const fromLocal = (s) => (s ? new Date(s).getTime() : 0);
+    const sortF = (a, b) => (Number(b.pinned) - Number(a.pinned)) || (W[b.priority] - W[a.priority]) || ((a.due || 9e15) - (b.due || 9e15)) || (b.at - a.at);
+    let d = null, q = '', mine = false, built = false;
+    const stats = el('div', { class: 'cards3' }), grid = el('div', { class: 'wkgrid' });
+    const visible = (x) => (!mine || x.owner === me.id) && (!q || (x.title + ' ' + x.details).toLowerCase().includes(q));
+
+    async function load() {
+      try { d = await api(base); } catch (e) { if (!built) put(box, errorBox(load)); else fl.show(errText(e), false); return; }
+      if (!built) { build(); built = true; }
+      draw();
+    }
+    async function move(x, col) {
+      try { await apiSend('PUT', `${base}/${x.id}`, { ...x, status: col }); load(); }
+      catch (e) { fl.show(errText(e), false); }
+    }
+    async function del(x) {
+      const yes = await confirmModal({ title: 'حذف', text: `سيتم حذف «${cutT(x.title, 40)}» نهائياً. هل أنت متأكد؟`, okText: 'حذف', cancelText: 'إلغاء' });
+      if (!yes) return;
+      try { await apiSend('DELETE', `${base}/${x.id}`); fl.show('تم الحذف'); load(); }
+      catch (e) { fl.show(errText(e), false); }
+    }
+
+    function openForm(x, col) {
+      const isNew = !x;
+      const w = x ? clone(x) : { title: '', details: '', status: col || K.cols[0][0], priority: 'normal', owner: '', due: 0, publishAt: 0, pinned: false };
+      const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+      const onKey = (e) => { if (e.key === 'Escape') close(); };
+      const lbl = (t) => el('label', { class: 'flabel' }, t);
+      const title = el('input', { class: 'inp', type: 'text', maxlength: 120, 'aria-label': 'العنوان' });
+      title.value = w.title;
+      const details = el('textarea', { class: 'inp ta', rows: 6, maxlength: 2000, 'aria-label': 'التفاصيل' });
+      details.value = w.details;
+      const sel = (opts, cur, fn, label, ph) => {
+        const s = el('select', { class: 'sel full', 'aria-label': label },
+          ph ? el('option', { value: '' }, ph) : null,
+          opts.map(([v, t]) => el('option', { value: v, selected: v === cur }, t)));
+        s.addEventListener('change', () => fn(s.value));
+        return s;
+      };
+      const dtIn = (key, label) => {
+        const i = el('input', { class: 'inp', type: 'datetime-local', 'aria-label': label });
+        i.value = toLocal(w[key]);
+        i.addEventListener('input', () => { w[key] = fromLocal(i.value); });
+        return i;
+      };
+      const owners = d.staff.map((s) => [s.id, s.name]);
+      if (w.owner && !owners.some((o) => o[0] === w.owner)) owners.push([w.owner, w.ownerName || 'عضو']);
+      const pin = el('input', { type: 'checkbox' });
+      pin.checked = !!w.pinned;
+      pin.addEventListener('change', () => { w.pinned = pin.checked; });
+      const save = async () => {
+        w.title = title.value.trim(); w.details = details.value;
+        if (!w.title) return fl.show(ERRS.wk_title, false);
+        try {
+          if (isNew) await apiSend('POST', base, w); else await apiSend('PUT', `${base}/${x.id}`, w);
+          close(); fl.show('تم الحفظ ✅'); load();
+        } catch (e) { fl.show(errText(e), false); }
+      };
+      const ov = el('div', { class: 'cm-ov', role: 'dialog', 'aria-modal': 'true', onclick: (e) => { if (e.target === ov) close(); } },
+        el('div', { class: 'rm-box' },
+          el('div', { class: 'rm-head' }, el('h3', {}, isNew ? K.modalNew : K.modalEdit),
+            el('button', { class: 'rm-x', type: 'button', 'aria-label': 'إغلاق', onclick: close }, icon('close'))),
+          el('div', { class: 'rm-body' },
+            lbl('العنوان'), title,
+            lbl('التفاصيل'), details,
+            lbl('الحالة'), sel(K.cols, w.status, (v) => { w.status = v; }, 'الحالة'),
+            lbl('الأولوية'), sel(PRI, w.priority, (v) => { w.priority = v; }, 'الأولوية'),
+            lbl('المسؤول (اختياري)'), sel(owners, w.owner, (v) => { w.owner = v; }, 'المسؤول', '— بدون —'),
+            lbl('الموعد النهائي (اختياري)'), dtIn('due', 'الموعد النهائي'),
+            kind === 'board' ? [lbl('موعد النشر في ديسكورد (اختياري)'), dtIn('publishAt', 'موعد النشر')] : null,
+            el('label', { class: 'chk' }, pin, 'تثبيت في الأعلى')),
+          el('div', { class: 'rm-foot' },
+            el('button', { class: 'btn ghost small', type: 'button', onclick: close }, 'إلغاء'),
+            el('button', { class: 'btn primary small', type: 'button', onclick: save }, 'حفظ'))));
+      document.body.append(ov);
+      document.addEventListener('keydown', onKey);
+      title.focus();
+    }
+
+    const card = (x) => {
+      const late = kind === 'tasks' && x.due && x.due < Date.now() && x.status !== 'done';
+      const ro = !d.canManage;
+      return el('div', { class: 'rwcard wkcard' },
+        el('div', { class: 'rowbar' }, el('b', {}, (x.pinned ? '📌 ' : '') + x.title),
+          el('span', { class: 'mbadge' + (x.priority === 'urgent' ? ' dng' : '') }, plabel(x.priority))),
+        x.details ? el('small', { class: 'muted' }, cutT(x.details, 140)) : null,
+        el('div', { class: 'btnrow' },
+          x.ownerName ? el('span', { class: 'chip' }, x.ownerName) : null,
+          x.due ? el('span', { class: 'chip' + (late ? ' over' : '') }, dt(x.due)) : null,
+          kind === 'board' && x.pub ? el('span', { class: 'chip' }, 'منشور ✅') : null,
+          kind === 'board' && !x.pub && x.publishAt ? el('span', { class: 'chip' }, 'ينشر: ' + dt(x.publishAt)) : null),
+        el('div', { class: 'btnrow' },
+          K.cols.filter((c) => c[0] !== x.status).map(([k, l]) => el('button', { class: 'btn ghost small', type: 'button', disabled: ro, onclick: () => move(x, k) }, '→ ' + l)),
+          el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'تعديل', disabled: ro, onclick: () => openForm(x) }, icon('pen')),
+          el('button', { class: 'btn ghost small danger', type: 'button', 'aria-label': 'حذف', disabled: ro, onclick: () => del(x) }, icon('trash'))));
+    };
+    function draw() {
+      put(stats, K.cols.map(([k, l]) => statCard('clipboardList', NF(d.items.filter((x) => x.status === k).length), l)));
+      put(grid, K.cols.map(([k, l]) => {
+        const items = d.items.filter((x) => x.status === k && visible(x)).sort(sortF);
+        return el('section', { class: 'panelc' },
+          el('div', { class: 'rowbar' }, el('h2', {}, l), el('span', { class: 'mbadge' }, AR(items.length))),
+          items.length ? items.map(card) : el('div', { class: 'empty boxed' }, icon('inbox'), el('p', {}, 'لا توجد عناصر')),
+          el('button', { class: 'addbox', type: 'button', disabled: !d.canManage, onclick: () => openForm(null, k) }, K.newBtn));
+      }));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const cfgv = clone(d.cfg);
+      const saveBtn = el('button', { class: 'btn primary wide', type: 'button', disabled: ro, onclick: async () => {
+        try { await apiSend('PUT', `${base}/cfg`, { cfg: cfgv }); fl.show('تم حفظ الإعدادات ✅'); }
+        catch (e) { fl.show(errText(e), false); }
+      } }, icon('save'), 'حفظ الإعدادات');
+      let settings;
+      if (kind === 'tasks') {
+        const hrs = el('input', { class: 'inp', type: 'number', min: 0, max: 720, value: cfgv.remindHours, disabled: ro, 'aria-label': 'التذكير قبل الموعد' });
+        hrs.addEventListener('input', () => { const v = parseInt(hrs.value, 10); if (v >= 0 && v <= 720) cfgv.remindHours = v; });
+        settings = el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('clock')), el('h2', {}, 'إعدادات التذكير')),
+          el('p', { class: 'muted' }, 'البوت يرسل تذكيرًا للمسؤول في الخاص قبل موعد المهمة، وتنبيهًا عند تجاوز الموعد.'),
+          el('label', { class: 'flabel' }, 'التذكير قبل الموعد (بالساعات)'), hrs,
+          el('small', { class: 'muted' }, '0 = بدون تذكير'), saveBtn);
+      } else {
+        const chSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'روم الطاقم' },
+          el('option', { value: '' }, '— بدون —'),
+          d.channels.map((c) => el('option', { value: c.id, selected: c.id === cfgv.channel }, '# ' + c.name)));
+        chSel.addEventListener('change', () => { cfgv.channel = chSel.value || null; });
+        const roSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'رتبة الطاقم' },
+          el('option', { value: '' }, '— بدون —'),
+          d.roles.map((x) => el('option', { value: x.id, selected: x.id === cfgv.role }, x.name)));
+        roSel.addEventListener('change', () => { cfgv.role = roSel.value || null; });
+        settings = el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('send')), el('h2', {}, 'إعدادات النشر في ديسكورد')),
+          el('p', { class: 'muted' }, 'المنشورات النشطة تنشر في روم الطاقم. المنشور العاجل يمنشن رتبة الطاقم. بدون روم لا ينشر شي.'),
+          el('label', { class: 'flabel' }, 'روم الطاقم'), chSel,
+          el('label', { class: 'flabel' }, 'رتبة الطاقم (للمنشور العاجل)'), roSel,
+          el('small', { class: 'muted' }, 'فاضي = بدون منشن'), saveBtn);
+      }
+      const search = el('input', { class: 'inp', type: 'search', placeholder: 'ابحث بالعنوان أو التفاصيل...', 'aria-label': 'بحث' });
+      search.addEventListener('input', () => { q = search.value.trim().toLowerCase(); draw(); });
+      const mineBtn = el('button', { type: 'button', class: 'fchip' + (mine ? ' on' : ''), onclick: () => { mine = !mine; mineBtn.classList.toggle('on', mine); draw(); } }, 'مسند لي');
+      put(box,
+        el('p', { class: 'eyebrow' }, 'مركز التحكم ‹ إدارة الطاقم'),
+        el('h1', { class: 'greet' }, K.title),
+        el('p', { class: 'lead' }, K.lead),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
+        el('section', { class: 'panelc masterc' },
+          el('div', { class: 'rowbar' },
+            el('div', { class: 'stack tight' }, el('small', { class: 'goldc' }, K.heroTag), el('h2', { class: 'h2' }, K.heroTitle), el('p', { class: 'muted' }, K.heroText)),
+            el('button', { class: 'btn primary small', type: 'button', disabled: ro, onclick: () => openForm(null) }, K.newBtn))),
+        settings, stats,
+        el('div', { class: 'btnrow' }, search, mineBtn,
+          el('button', { class: 'btn ghost small', type: 'button', onclick: load }, icon('refresh'), 'تحديث')),
+        grid);
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
+  }
   }  // ---------------- جدول المناوبات ----------------
   Object.assign(ERRS, {
     shf_bad_time: 'وقت المناوبة غير صالح (HH:MM) والبداية لازم تختلف عن النهاية.',
@@ -17754,6 +18324,9 @@ function pageHidden(r) {
       case 'radar': return pageRadar(r);
       case 'leaves': return pageLeaves(r);
             case 'shifts': return pageShifts(r);
+                  case 'approvals': return pageApprovals(r);
+      case 'tasks': return pageWork(r, 'tasks');
+      case 'board': return pageWork(r, 'board');
       case 'zajel': return pageZajel(r);
       case 'vent': return pageVent(r);
       case 'tickets': return pageTickets(r);
@@ -19635,6 +20208,10 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .zj-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .zj-btn { padding: 8px 14px; border-radius: 8px; background: #3a3a41; font-weight: 700; font-size: .85rem; }
 .zj-btn.red { background: #da373c; }
+.wkgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; align-items: start; }
+.wkcard { gap: 10px; }
+.chip.over { border-color: #ef4444; color: #fca5a5; }
+.rm-foot .btn { flex: 1; }
 `;
 
 
