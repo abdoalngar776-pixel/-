@@ -1538,6 +1538,7 @@ const ZJ_V2 = 1 << 15;
 const zjText = (content) => ({ type: 10, content });
 const ZJ_SEP = { type: 14, divider: true, spacing: 1 };
 const zjBox = (...components) => ({ type: 17, components });   // بدون accent_color = بدون لون
+const zjBig = (text) => zjText('## الرسالة:\n' + String(text).split('\n').map((l) => (l.trim() ? '## ' + l : l)).join('\n'));
 function zjCard(cfg, description, buttons) {
   const files = [];
   const logo = zjFile(cfg.logo, 'logo');
@@ -1693,7 +1694,7 @@ async function onZajelInteraction(i) {
       if (act === 'open') {
         return await i.reply({
           flags: ZJ_V2 | 64, allowedMentions: { parse: [] },
-          components: [zjBox(zjText(`### الزاجل ${cmdEmojis().zj_title || ''}`), ZJ_SEP, zjText(msg.text))],
+          components: [zjBox(zjText(`### الزاجل ${cmdEmojis().zj_title || ''}`), ZJ_SEP, zjBig(msg.text))],
         });
       }
       if (msg.reported) return await say('تم الإبلاغ عن هذه الرسالة من قبل.');
