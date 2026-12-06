@@ -1542,7 +1542,7 @@ const zjBig = (text) => zjText('**✉️ الرسالة:**\n```\n' + String(text
   const files = [];
   const logo = zjFile(cfg.logo, 'logo');
   const banner = zjFile(cfg.banner, 'banner');
- const ZJ_PAD = 12;   // كبّرها ليروح يمين، صغّرها ليرجع شمال
+ const ZJ_PAD = 9;   // كبّرها ليروح يمين، صغّرها ليرجع شمال
 const title = zjText(`## ${'\u3164'.repeat(ZJ_PAD)}${cmdEmojis().zj_title || ''} الزاجل`);
   const parts = [];
   if (logo) {
