@@ -9786,7 +9786,7 @@ async function leaRequestsView(guild) {
   const list = Object.values(dbr('leaves', guild.id)).sort((a, b) => b.at - a.at).slice(0, 30);
   return Promise.all(list.map(async (x) => {
     const u = await getUser(x.uid);
-    return { id: x.id, name: u ? u.globalName || u.username : x.uid, days: x.days, typeName: x.typeName, reason: x.reason, at: x.at, status: x.status, until: x.until || 0 };
+    return { id: x.id, uid: x.uid, name: u ? u.globalName || u.username : x.uid, days: x.days, typeName: x.typeName, reason: x.reason, at: x.at, status: x.status, until: x.until || 0 };
   }));
 }
 async function leaSubmit(guild, uid, days, typeKey, reason, by) {
@@ -9852,7 +9852,7 @@ app.get('/api/guild/:id/leaves', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res); if (!info) return;
   const cg = client.guilds.cache.get(info.id);
   const staff = (await stfMembers(cg)).map((m) => ({ id: m.id, name: stfName(m) })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
-  res.json({ canManage: info.canManage, channels: textChannels(info.id), roles: roleList(info.id), staff, cfg: leaCfg(info.id), requests: await leaRequestsView(cg) });
+  res.json({ canManage: info.canManage, me: req.session.user.id, channels: textChannels(info.id), roles: roleList(info.id), staff, cfg: leaCfg(info.id), requests: await leaRequestsView(cg) });
 }));
 app.get('/api/guild/:id/leaves/requests', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res); if (!info) return;
@@ -9866,6 +9866,27 @@ app.put('/api/guild/:id/leaves', auth, wrap(async (req, res) => {
   S(info.id).leaves = cfg;
   dirty = true;
   res.json({ ok: true, cfg });
+}));app.post('/api/guild/:id/leaves/:lid/decide', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const guild = client.guilds.cache.get(info.id);
+  const x = dbr('leaves', info.id)[req.params.lid];
+  const ok = (req.body || {}).action === 'approve';
+  if (!['approve', 'reject'].includes((req.body || {}).action)) return res.status(400).json({ error: 'bad_value' });
+  if (!x || x.status !== 'pending') return res.status(400).json({ error: 'lea_done' });
+  if (x.uid === req.session.user.id) return res.status(400).json({ error: 'lea_self' });
+  const cfg = leaCfg(info.id);
+  x.status = ok ? 'approved' : 'rejected'; x.reviewer = req.session.user.id;
+  if (ok) { x.until = Date.now() + x.days * 864e5; x.role = cfg.role; }
+  dirty = true;
+  if (ok) {
+    const m = await guild.members.fetch(x.uid).catch(() => null);
+    const role = cfg.role && guild.roles.cache.get(cfg.role);
+    if (m && role && role.editable) await m.roles.add(role.id, 'OPS: leave').catch(() => {});
+    leaReassign(guild, x.uid, cfg);
+  }
+  const u = await client.users.fetch(x.uid).catch(() => null);
+  if (u) u.send(ok ? `✅ تم قبول إجازتك (${x.days} يوم) في سيرفر **${guild.name}**.` : `❌ تم رفض طلب إجازتك في سيرفر **${guild.name}**.`).catch(() => {});
+  res.json({ ok: true });
 }));
 app.post('/api/guild/:id/leaves/request', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
@@ -17508,6 +17529,8 @@ function pageHidden(r) {
     lea_balance: 'رصيد هذا النوع ما يكفي.',
     lea_reason: 'اكتب السبب.',
     lea_send: 'تعذر إرسال الطلب لروم المراجعة.',
+    lea_done: 'هذا الطلب تمت معالجته.',
+    lea_self: 'ما بتقدر تراجع طلبك بنفسك.',
   });
 
   // نافذة اختيار عضو طاقم
@@ -17770,6 +17793,12 @@ function pageHidden(r) {
       try { d = await api(`/api/guild/${gid}/leaves`); } catch (e) { put(box, errorBox(load)); return; }
       cfg = clone(d.cfg); base = clone(d.cfg); reqs = d.requests;
       build();
+    }    async function decide(x, action) {
+      try {
+        await apiSend('POST', `/api/guild/${gid}/leaves/${x.id}/decide`, { action });
+        fl.show(action === 'approve' ? 'تم قبول الإجازة ✅' : 'تم رفض الإجازة');
+      } catch (e) { fl.show(errText(e), false); }
+      loadReq();
     }
     async function loadReq() {
       try { reqs = (await api(`/api/guild/${gid}/leaves/requests`)).requests; drawReq(); } catch (e) { put(reqBox, errorBox(loadReq)); }
@@ -17790,7 +17819,11 @@ function pageHidden(r) {
             return el('div', { class: 'lrow' },
               el('span', { class: 'nm', style: 'white-space:normal' }, `${x.name} · ${x.days} يوم · ${x.typeName}`,
                 el('small', { class: 'muted' }, `${x.reason} · ${dt(x.at)}`)),
-              el('span', { class: 'stbadge ' + st[1] }, st[0]));
+              x.status === 'pending'
+                ? el('div', { class: 'btnrow' },
+                    el('button', { class: 'btn primary small', type: 'button', disabled: !d.canManage || x.uid === d.me, onclick: () => decide(x, 'approve') }, icon('check'), 'قبول'),
+                    el('button', { class: 'btn ghost small danger', type: 'button', disabled: !d.canManage || x.uid === d.me, onclick: () => decide(x, 'reject') }, 'رفض'))
+                : el('span', { class: 'stbadge ' + st[1] }, st[0]));
           })
         : el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, icon('sparkles' in ICONS ? 'sparkles' : 'star')), el('h3', {}, 'ما فيه طلبات إجازة.')));
     }
