@@ -985,7 +985,7 @@ const CL_SEC = {
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
   autoline: 'الخط التلقائي', autoreact: 'التفاعل التلقائي', autotops: 'نظام التوبات', levels: 'نظام المستويات', embeds: 'إيمبد',
   vent: 'نظام الفضفضة', chsync: 'تنظيم القنوات', tempvoice: 'الروم المؤقت', tickets: 'التذاكر', tkshort: 'اختصارات التذاكر',
-  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',
+  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', temprole: 'الرتب المؤقتة', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',
 };
 const CL_SKIP = new Set(['upload', 'embimg', 'test', 'bg']);
 app.use('/api/guild/:id', (req, res, next) => {
@@ -10147,7 +10147,135 @@ async function onApprovalInteraction(i) {
   store[r.id] = r; dirty = true;
   await say3('✅ انرسل الطلب لمركز الموافقات.');
 }
+// ===================== الرتب المؤقتة =====================
+const TR_UNIT = { m: 6e4, h: 36e5, d: 864e5 };
+function trParse(s) {
+  const re = /(\d+)\s*(d|h|m)/gi;
+  let ms = 0, m, any = false;
+  while ((m = re.exec(String(s || '').replace(/\s+/g, '')))) { ms += Number(m[1]) * TR_UNIT[m[2].toLowerCase()]; any = true; }
+  return any ? ms : 0;
+}
+function trCfg(gid) {
+  const s = (db.settings[gid] || {}).temprole || {};
+  const n = parseInt(s.warnMins, 10);
+  return {
+    enabled: !!s.enabled,
+    logChannel: SNOW.test(String(s.logChannel || '')) ? String(s.logChannel) : null,
+    warnDm: s.warnDm !== false,
+    warnMins: n >= 0 && n <= 10080 ? n : 0,
+    allowRoles: [...new Set(arr(s.allowRoles).map(String).filter((x) => SNOW.test(x)))].slice(0, 50),
+  };
+}
+const trStore = (gid) => dbk('temproles', gid);   // id -> { id, uid, rid, until, by, reason, at, warned }
+const trArchive = (gid) => { const a = dbk('temproles_arch', gid); a.list = a.list || []; return a.list; };
 
+app.get('/api/guild/:id/temprole', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  await cg.members.fetch().catch(() => {});
+  const nm = (id) => { const m = cg.members.cache.get(id); return m ? m.displayName : 'عضو'; };
+  const rn = (id) => (cg.roles.cache.get(id) || {}).name || 'رتبة محذوفة';
+  const now = Date.now();
+  const active = Object.values(trStore(info.id)).sort((a, b) => a.until - b.until)
+    .map((x) => ({ id: x.id, uid: x.uid, name: nm(x.uid), rid: x.rid, role: rn(x.rid), until: x.until, reason: x.reason || '', left: x.until - now }));
+  const bans = Object.entries(dbr('tempbans', info.id)).filter(([, b]) => b.until)
+    .map(([uid, b]) => ({ uid, until: b.until, left: b.until - now }));
+  const members = [...cg.members.cache.values()].filter((m) => !m.user.bot)
+    .map((m) => ({ id: m.id, name: m.displayName })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 500);
+  res.json({
+    canManage: info.canManage, channels: textChannels(info.id), roles: roleList(info.id), members,
+    cfg: trCfg(info.id), active, bans, archive: trArchive(info.id).slice().reverse().slice(0, 100),
+  });
+}));
+
+app.put('/api/guild/:id/temprole', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = (req.body || {}).cfg;
+  if (!b || typeof b !== 'object') return res.status(400).json({ error: 'bad_value' });
+  const chans = new Set(textChannels(info.id).map((c) => c.id));
+  const roles = new Set(roleList(info.id).map((r) => r.id));
+  const lc = b.logChannel ? String(b.logChannel) : null;
+  if (lc && !chans.has(lc)) return res.status(400).json({ error: 'bad_channel' });
+  const wm = parseInt(b.warnMins, 10);
+  if (!(wm >= 0 && wm <= 10080)) return res.status(400).json({ error: 'bad_value' });
+  const ar = arr(b.allowRoles).map(String);
+  if (ar.length > 50 || !ar.every((x) => roles.has(x))) return res.status(400).json({ error: 'bad_value' });
+  S(info.id).temprole = { enabled: b.enabled === true, logChannel: lc, warnDm: b.warnDm !== false, warnMins: wm, allowRoles: [...new Set(ar)] };
+  dirty = true;
+  res.json({ ok: true });
+}));
+
+// يعطي رتبة مؤقتة (مشترك بين الداشبورد والأمر)
+async function trGrant(guild, byId, uid, rid, ms, reason) {
+  const cfg = trCfg(guild.id);
+  if (!cfg.enabled) throw codeErr('tr_off');
+  if (!(ms >= 6e4 && ms <= 365 * 864e5)) throw codeErr('tr_bad_time');
+  const role = guild.roles.cache.get(rid);
+  if (!role || role.id === guild.id || role.managed) throw codeErr('bad_role');
+  if (!role.editable) throw codeErr('rd_not_editable');
+  if (DANGER_PERMS.some((p) => role.permissions.has(PermissionFlagsBits[p]))) throw codeErr('role_dangerous');
+  if (cfg.allowRoles.length && !cfg.allowRoles.includes(rid)) throw codeErr('tr_not_allowed');
+  const m = await guild.members.fetch(uid).catch(() => null);
+  if (!m || m.user.bot) throw codeErr('bad_value');
+  const st = trStore(guild.id);
+  const old = Object.values(st).find((x) => x.uid === uid && x.rid === rid);
+  const now = Date.now();
+  await m.roles.add(rid, 'OPS: temp role');
+  if (old) { old.until = Math.max(old.until, now) + ms; old.warned = false; dirty = true; return old; }
+  const rec = { id: newId(), uid, rid, until: now + ms, by: byId, reason: String(reason || '').slice(0, 200), at: now, warned: false };
+  st[rec.id] = rec; dirty = true;
+  L(guild, 'roleassign', '⏳ رتبة مؤقتة', `**العضو:** <@${uid}>\n**الرتبة:** <@&${rid}>\n**المدة:** ${durText(ms)}\n**بواسطة:** <@${byId}>`);
+  return rec;
+}
+async function trEnd(guild, rec, why) {
+  const st = trStore(guild.id);
+  delete st[rec.id];
+  const a = trArchive(guild.id);
+  a.push({ uid: rec.uid, rid: rec.rid, at: rec.at, endAt: Date.now(), why });
+  if (a.length > 300) a.splice(0, a.length - 300);
+  dirty = true;
+  const m = await guild.members.fetch(rec.uid).catch(() => null);
+  if (m && m.roles.cache.has(rec.rid)) await m.roles.remove(rec.rid, 'OPS: temp role ' + why).catch(() => {});
+}
+
+app.post('/api/guild/:id/temprole/give', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = req.body || {};
+  if (!SNOW.test(String(b.uid)) || !SNOW.test(String(b.rid))) return res.status(400).json({ error: 'bad_value' });
+  const ms = trParse(b.duration);
+  try { await trGrant(client.guilds.cache.get(info.id), req.session.user.id, String(b.uid), String(b.rid), ms, b.reason); }
+  catch (e) { if (e.code) return res.status(400).json({ error: e.code }); return res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
+  res.json({ ok: true });
+}));
+
+app.delete('/api/guild/:id/temprole/:rid', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const rec = trStore(info.id)[req.params.rid];
+  if (!rec) return res.status(404).json({ error: 'not_found' });
+  await trEnd(client.guilds.cache.get(info.id), rec, 'manual');
+  res.json({ ok: true });
+}));
+
+// تنبيه قبل الانتهاء + إنهاء المنتهي
+async function trSweep() {
+  if (!client || !botReady) return;
+  for (const guild of client.guilds.cache.values()) {
+    const st = db.temproles && db.temproles[guild.id];
+    if (!st) continue;
+    const cfg = trCfg(guild.id), now = Date.now();
+    for (const rec of Object.values(st)) {
+      if (rec.until <= now) { await trEnd(guild, rec, 'expired'); continue; }
+      if (cfg.warnMins && !rec.warned && rec.until - now <= cfg.warnMins * 6e4) {
+        rec.warned = true; dirty = true;
+        const text = `⏳ رتبتك <@&${rec.rid}> بتنتهي ${ts(rec.until, 'R')} بسيرفر **${guild.name}**`;
+        if (cfg.warnDm) client.users.fetch(rec.uid).then((u) => u.send(text.replace(/<@&\d+>/, 'المؤقتة'))).catch(() => {});
+        const lc = cfg.logChannel && guild.channels.cache.get(cfg.logChannel);
+        if (lc && typeof lc.send === 'function') lc.send({ content: `⏳ رتبة <@${rec.uid}> <@&${rec.rid}> بتنتهي ${ts(rec.until, 'R')}`, allowedMentions: { parse: [] } }).catch(() => {});
+      }
+    }
+  }
+}
+setInterval(() => trSweep().catch(() => {}), 30000);
 // ===================== مهام الفريق + لوحة الفريق =====================
 const WK_PRI = ['low', 'normal', 'high', 'urgent'];
 const WK = { tasks: { store: 'teamtasks', cols: ['todo', 'doing', 'done'] }, board: { store: 'teamboard', cols: ['active', 'archive'] } };
@@ -16595,6 +16723,7 @@ const getLists = async () => {
         { id: 'tasks', label: 'مهام الفريق', ic: 'clipboardCheck', href: `${base}/tasks` },
         { id: 'board', label: 'لوحة الفريق', ic: 'chat', href: `${base}/board` },
       ] },
+            { id: 'temprole', label: 'الرتب المؤقتة', ic: 'clock', href: `${base}/temprole`, badge: 'جديد' },
       { id: 'welcome', label: 'الترحيب والمغادرة', ic: 'userplus', href: `${base}/welcome` },
       { id: 'autoroles', label: 'الرتب التلقائية', ic: 'userplus', href: `${base}/autoroles` },
       { id: 'rolepanels', label: 'الرتب القابلة للأخذ', ic: 'tag', href: `${base}/rolepanels` },
@@ -17986,9 +18115,145 @@ function pageHidden(r) {
     load();
     return box;
   }
+  // ---------------- الرتب المؤقتة ----------------
+  function pageTempRole(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    let d = null, cfg = null, base = null, bar = null;
+    const form = { uid: '', rid: '', duration: '1d', reason: '' };
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+    const liveBox = el('div', {}), archBox = el('div', {});
+    const dt = (t) => new Date(t).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+    const leftTxt = (ms) => {
+      if (ms <= 0) return 'منتهية';
+      const dd = Math.floor(ms / 864e5), h = Math.floor((ms % 864e5) / 36e5), m = Math.floor((ms % 36e5) / 6e4);
+      return [dd ? `${dd} يوم` : '', h ? `${h} ساعة` : '', !dd ? `${m} دقيقة` : ''].filter(Boolean).join(' ');
+    };
 
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/temprole`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg); base = clone(d.cfg);
+      build();
+    }
+    async function reloadLists() {
+      try { const j = await api(`/api/guild/${gid}/temprole`); d.active = j.active; d.bans = j.bans; d.archive = j.archive; drawLists(); }
+      catch (e) { fl.show(errText(e), false); }
+    }
+    async function save() {
+      try {
+        await apiSend('PUT', `/api/guild/${gid}/temprole`, { cfg });
+        base = clone(cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        bar.refresh();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    const emptyBox = (emo, t) => el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, emo), el('p', {}, t));
+    function drawLists() {
+      const ro = !d.canManage;
+      const refresh = el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'تحديث', onclick: reloadLists }, icon('refresh'));
+      put(liveBox, el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' }, el('div', { class: 'phd' }, el('h2', {}, '📋 الشغالة الحين')), refresh),
+        d.active.length
+          ? d.active.map((x) => el('div', { class: 'lrow' },
+              el('span', { class: 'nm', style: 'white-space:normal' }, `${x.name} — ${x.role}`,
+                el('small', { class: 'muted' }, `ينتهي بعد ${leftTxt(x.left)}${x.reason ? ' · ' + x.reason : ''}`)),
+              el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, onclick: async () => {
+                const yes = await confirmModal({ title: 'سحب الرتبة الآن', text: `${x.name} — ${x.role}`, okText: 'سحب', cancelText: 'إلغاء' });
+                if (!yes) return;
+                try { await apiSend('DELETE', `/api/guild/${gid}/temprole/${x.id}`); fl.show('تم السحب'); reloadLists(); }
+                catch (e) { fl.show(errText(e), false); }
+              } }, 'سحب')))
+          : emptyBox('⏳', 'ما فيه رتب مؤقتة.')),
+        el('div', { class: 'phd' }, el('h2', {}, '⛔ الحظر المؤقت')),
+        d.bans.length
+          ? d.bans.map((x) => el('div', { class: 'lrow' },
+              el('span', { class: 'nm' }, x.uid, el('small', { class: 'muted' }, `يُفك بعد ${leftTxt(x.left)}`))))
+          : emptyBox('✅', 'ما فيه حظر مؤقت.'));
+      put(archBox, el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' }, el('div', { class: 'phd' }, el('h2', {}, '🗄️ أرشيف المنتهيات')), refresh.cloneNode(true)),
+        el('p', { class: 'muted' }, 'الرتب اللي خلصت مدتها تنحفظ هنا قبل ما تنشال'),
+        d.archive.length
+          ? d.archive.map((x) => el('div', { class: 'lrow' },
+              el('span', { class: 'nm' }, x.uid, el('small', { class: 'muted' }, `${dt(x.at)} ← ${dt(x.endAt)} · ${x.why === 'manual' ? 'سحب يدوي' : 'انتهت'}`))))
+          : emptyBox('🗄️', 'ما فيه منتهيات محفوظة.')));
+      archBox.querySelector('button').addEventListener('click', reloadLists);
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const sw = toggle(cfg.enabled, (v) => { cfg.enabled = v; touch(); }, ro); sw.classList.add('green');
+      const dm = toggle(cfg.warnDm, (v) => { cfg.warnDm = v; touch(); }, ro); dm.classList.add('green');
+      const logSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'روم السجل' },
+        el('option', { value: '' }, '— بدون —'),
+        d.channels.map((c) => el('option', { value: c.id, selected: c.id === cfg.logChannel }, '# ' + c.name)));
+      logSel.addEventListener('change', () => { cfg.logChannel = logSel.value || null; touch(); });
+      const wm = el('input', { class: 'inp', type: 'number', min: 0, max: 10080, value: cfg.warnMins, disabled: ro, 'aria-label': 'تنبيه قبل الانتهاء' });
+      wm.addEventListener('input', () => { const v = parseInt(wm.value, 10); if (v >= 0 && v <= 10080) { cfg.warnMins = v; touch(); } });
+
+      const uSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'العضو' }, el('option', { value: '' }, '— بدون —'),
+        d.members.map((m) => el('option', { value: m.id }, m.name)));
+      uSel.addEventListener('change', () => { form.uid = uSel.value; });
+      const rSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'الرتبة' }, el('option', { value: '' }, '— بدون —'),
+        d.roles.map((x) => el('option', { value: x.id }, x.name)));
+      rSel.addEventListener('change', () => { form.rid = rSel.value; });
+      const dur = el('input', { class: 'inp', type: 'text', value: form.duration, disabled: ro, dir: 'ltr', 'aria-label': 'المدة' });
+      dur.addEventListener('input', () => { form.duration = dur.value; });
+      const reason = el('input', { class: 'inp', type: 'text', maxlength: 200, disabled: ro, 'aria-label': 'السبب' });
+      reason.addEventListener('input', () => { form.reason = reason.value; });
+      const give = el('button', { class: 'btn primary wide', type: 'button', disabled: ro, onclick: async () => {
+        if (dirty()) return fl.show('احفظ الإعدادات أولاً.', false);
+        if (!form.uid || !form.rid) return fl.show('اختر العضو والرتبة.', false);
+        give.disabled = true;
+        try {
+          await apiSend('POST', `/api/guild/${gid}/temprole/give`, form);
+          fl.show('تم إعطاء الرتبة المؤقتة ✅');
+          reason.value = ''; form.reason = '';
+          reloadLists();
+        } catch (e) { fl.show(errText(e), false); }
+        give.disabled = ro;
+      } }, 'إعطاء');
+
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'الأنظمة ‹ الأعضاء والمجتمع'),
+        el('h1', { class: 'greet' }, 'الرتب المؤقتة'),
+        el('p', { class: 'lead' }, 'رتب وحظر لمدة محددة وتنشال تلقائيًا'),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
+        el('section', { class: 'panelc' },
+          el('div', { class: 'trow' },
+            el('div', {}, el('h2', {}, '⏳ الرتب المؤقتة'),
+              el('small', { class: 'muted' }, 'رتبة تنعطى لمدة وتنشال تلقائيًا (حتى بعد إعادة التشغيل). ومعها الحظر المؤقت: /ban duration:7d. والأمر /temprole للطاقم.')), sw),
+          el('label', { class: 'flabel' }, 'روم السجل'), logSel,
+          el('div', { class: 'bhv' }, el('b', {}, 'تنبيه العضو في الخاص'), dm),
+          el('label', { class: 'flabel' }, 'تنبيه قبل الانتهاء'), el('div', { class: 'actrow2' }, wm, el('span', { class: 'chip' }, 'دقيقة')),
+          el('small', { class: 'muted' }, '0 = بدون • ينبّه العضو في الخاص وفي روم السجل مرة وحدة'),
+          el('label', { class: 'flabel' }, 'الرتب المسموحة فقط'),
+          multiPick(d.roles, cfg.allowRoles, 'اختر رتب...', ro, (v) => { cfg.allowRoles = v; touch(); }),
+          el('small', { class: 'muted' }, 'فاضي = كل الرتب • رتبة برا القائمة يرفضها /temprole')),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, icon('plus', 'goldc'), el('h2', {}, 'إعطاء رتبة مؤقتة')),
+          el('label', { class: 'flabel' }, 'العضو'), uSel,
+          el('label', { class: 'flabel' }, 'الرتبة'), rSel,
+          el('label', { class: 'flabel' }, 'المدة'), dur, el('small', { class: 'muted' }, '30m, 2h, 7d, 1d12h'),
+          el('label', { class: 'flabel' }, 'السبب (اختياري)'), reason,
+          give),
+        liveBox, archBox, bar.node);
+      drawLists(); bar.refresh();
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
+  }
   // ---------------- مركز الموافقات ----------------
   Object.assign(ICONS, { inbox: '<path d="M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 13h5l1 3h6l1-3h5"/>' });
+    Object.assign(ERRS, {
+    tr_off: 'نظام الرتب المؤقتة غير مفعّل.',
+    tr_bad_time: 'المدة غير صحيحة (مثال: 30m أو 2h أو 7d أو 1d12h، من دقيقة إلى سنة).',
+    tr_not_allowed: 'هذي الرتبة مش ضمن الرتب المسموحة.',
+  });
   Object.assign(ERRS, {
     wk_title: 'اكتب العنوان (حتى 120 حرف).',
     apv_self: 'ما بتقدر تراجع طلبك بنفسك.',
@@ -18497,6 +18762,7 @@ function pageHidden(r) {
       case 'leaves': return pageLeaves(r);
             case 'shifts': return pageShifts(r);
                   case 'approvals': return pageApprovals(r);
+                        case 'temprole': return pageTempRole(r);
       case 'tasks': return pageWork(r, 'tasks');
       case 'board': return pageWork(r, 'board');
       case 'zajel': return pageZajel(r);
