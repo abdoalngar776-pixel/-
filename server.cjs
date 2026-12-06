@@ -1534,23 +1534,35 @@ function zjBtn(id, label, key, style = 2) {
   if (e) b.emoji = gvEmo(e);
   return b;
 }
-function zjCard(cfg, description) {
-  const embed = { color: 0xdc2626, title: `الزاجل ${cmdEmojis().zj_title || ''}`.trim(), description };
+const ZJ_V2 = 1 << 15;
+const zjText = (content) => ({ type: 10, content });
+const ZJ_SEP = { type: 14, divider: true, spacing: 1 };
+const zjBox = (...components) => ({ type: 17, components });   // بدون accent_color = بدون لون
+function zjCard(cfg, description, buttons) {
   const files = [];
   const logo = zjFile(cfg.logo, 'logo');
   const banner = zjFile(cfg.banner, 'banner');
-  if (logo) { files.push(logo); embed.thumbnail = { url: 'attachment://' + logo.name }; }
-  if (banner) { files.push(banner); embed.image = { url: 'attachment://' + banner.name }; }
-  embed.footer = { text: 'في حال اكتشاف أي إساءة ستحاسب فوراً' };
-  return { embeds: [embed], files };
+  const title = zjText(`## الزاجل ${cmdEmojis().zj_title || ''}`);
+  const parts = [];
+  if (logo) {
+    files.push(logo);
+    parts.push({ type: 9, components: [title, zjText(description)], accessory: { type: 11, media: { url: 'attachment://' + logo.name } } });
+  } else parts.push(title, zjText(description));
+  if (banner) {
+    files.push(banner);
+    parts.push(ZJ_SEP, { type: 12, items: [{ media: { url: 'attachment://' + banner.name } }] });
+  }
+  parts.push(ZJ_SEP, zjText('-# في حال اكتشاف أي إساءة ستحاسب فوراً'), ZJ_SEP, { type: 1, components: buttons });
+  return { flags: ZJ_V2, components: [zjBox(...parts)], files };
 }
 async function zjSendPanel(guild) {
   const cfg = zjCfg(guild.id);
   const ch = cfg.panelChannel && guild.channels.cache.get(cfg.panelChannel);
   if (!ch) throw codeErr('bad_channel');
   const m = await ch.send({
-    ...zjCard(cfg, 'أرسل رسالة بهوية مخفية لأي عضو. ما حد بيقدر يفتحها غير صاحبها.\nعند الإبلاغ بتظهر هوية المرسل للإدارة.'),
-    components: [{ type: 1, components: [zjBtn('zj:new', 'زاجل', 'zj_btn')] }],
+    ...zjCard(cfg, 'أرسل رسالة بهوية مخفية لأي عضو. ما حد بيقدر يفتحها غير صاحبها.\nعند الإبلاغ بتظهر هوية المرسل للإدارة.',
+      [zjBtn('zj:new', 'زاجل', 'zj_btn')]),
+    allowedMentions: { parse: [] },
   });
   const s = S(guild.id).zajel;
   const old = s.panel;
@@ -1622,22 +1634,18 @@ async function onZajelInteraction(i) {
     const id = i.customId || '';
     if (!id.startsWith('zj:')) return;
     const [, act, a, b] = id.split(':');
-    const say = (content, extra = {}) => (i.deferred ? i.editReply({ content, ...extra }) : i.reply({ content, flags: 64, ...extra }));
+    const say = (content) => (i.deferred ? i.editReply({ content }) : i.reply({ content, flags: 64 }));
 
     if (act === 'new') {
       if (!i.guildId || !zjCfg(i.guildId).enabled) return await say('نظام الزاجل غير مفعّل.');
-      return await say('اختر العضو اللي بدك ترسل له:', {
-        components: [{ type: 1, components: [{ type: 5, custom_id: 'zj:to', placeholder: 'اختر عضو', min_values: 1, max_values: 1 }] }],
+      return await i.showModal({
+        custom_id: 'zj:send',
+        title: 'إرسال رسالة بهوية مخفية',
+        components: [
+          { type: 18, label: 'الرسالة الموجهة', component: { type: 4, custom_id: 'text', style: 2, max_length: 1500, required: true } },
+          { type: 18, label: 'اختر عضو', component: { type: 5, custom_id: 'to', placeholder: 'اختر عضو لإرسال الرسالة الخاصة له', min_values: 1, max_values: 1, required: true } },
+        ],
       });
-    }
-    if (act === 'to') {
-      const to = i.values[0];
-      const user = i.users.get(to);
-      if (!user || user.bot || to === i.user.id) return await say('ما بتقدر ترسل لنفسك أو لبوت.');
-      const modal = new ModalBuilder().setCustomId('zj:send:' + to).setTitle('رسالة بهوية مخفية').addComponents(
-        new ActionRowBuilder().addComponents(
-          new TextInputBuilder().setCustomId('text').setLabel('الرسالة الموجهة').setStyle(TextInputStyle.Paragraph).setMaxLength(1500).setRequired(true)));
-      return await i.showModal(modal);
     }
     if (act === 'send') {
       const guild = i.guild;
@@ -1648,29 +1656,30 @@ async function onZajelInteraction(i) {
       if (left > 0) return await say(`استنى ${Math.ceil(left / 1000)} ثانية قبل ما ترسل كمان زاجل.`);
       await i.deferReply({ flags: 64 });
       const text = i.fields.getTextInputValue('text').trim();
-      const member = await guild.members.fetch(a).catch(() => null);
-      if (!text || !member || member.user.bot) return await say('تعذر إرسال الرسالة.');
+      const picked = i.fields.getSelectedUsers('to', true).first();
+      const member = picked && await guild.members.fetch(picked.id).catch(() => null);
+      if (!text || !member || member.user.bot || member.id === i.user.id) return await say('ما بتقدر ترسل لنفسك أو لبوت.');
+      const target = cfg.mode === 'room' ? guild.channels.cache.get(cfg.roomChannel) : member;
+      if (!target) return await say('روم الزاجل غير موجود، بلّغ الإدارة.');
       const store = dbk('zajel', guild.id);
       const mid = newId();
       const buttons = [zjBtn(`zj:open:${guild.id}:${mid}`, 'فتح الرسالة', 'zj_open'), zjBtn(`zj:rep:${guild.id}:${mid}`, 'إبلاغ', 'zj_report', 4)];
       if (cfg.mode === 'room') buttons.push(zjBtn('zj:new', 'زاجل', 'zj_btn'));
-      const target = cfg.mode === 'room' ? guild.channels.cache.get(cfg.roomChannel) : member;
-      if (!target) return await say('روم الزاجل غير موجود، بلّغ الإدارة.');
       store[mid] = { from: i.user.id, to: member.id, text, at: Date.now() };
       dirty = true;
+      const desc = `رسالة من شخص مجهول مرسلة خصيصاً إلى <@${member.id}>` + (cfg.mode === 'dm' ? `\nمن سيرفر **${guild.name}**` : '');
       try {
-        await target.send({
-          content: `<@${member.id}>`, allowedMentions: { users: [member.id] },
-          ...zjCard(cfg, `رسالة من شخص مجهول مرسلة خصيصاً إلى <@${member.id}>` + (cfg.mode === 'dm' ? `\nمن سيرفر **${guild.name}**` : '')),
-          components: [{ type: 1, components: buttons }],
-        });
-      } catch (_) {
+        await target.send({ ...zjCard(cfg, desc, buttons), allowedMentions: { users: [member.id] } });
+      } catch (e) {
+        console.error('[zajel]', e.message);
         delete store[mid];
         return await say('ما قدرت أوصل الرسالة (ممكن الخاص عنده مسكر).');
       }
       ZJ_COOL.set(key, Date.now());
       const line = zjFile(cfg.line, 'line');
-      if (line) await target.send({ files: [line] }).catch(() => {});
+      if (line) {
+        await target.send({ flags: ZJ_V2, files: [line], components: [zjBox({ type: 12, items: [{ media: { url: 'attachment://' + line.name } }] })] }).catch(() => {});
+      }
       const keys = Object.keys(store);
       for (const old of keys.slice(0, Math.max(0, keys.length - 2000))) delete store[old];
       return await say('تم إرسال الزاجل ✅');
@@ -1681,19 +1690,22 @@ async function onZajelInteraction(i) {
       if (i.user.id !== msg.to) {
         return await say(act === 'open' ? 'الرسالة هذه ليست موجهة لك.' : 'فقط الشخص الموجهة إليه الرسالة يستطيع الإبلاغ عنها.');
       }
-      if (act === 'open') return await say(msg.text, { allowedMentions: { parse: [] } });
+      if (act === 'open') {
+        return await i.reply({
+          flags: ZJ_V2 | 64, allowedMentions: { parse: [] },
+          components: [zjBox(zjText(`### الزاجل ${cmdEmojis().zj_title || ''}`), ZJ_SEP, zjText(msg.text))],
+        });
+      }
       if (msg.reported) return await say('تم الإبلاغ عن هذه الرسالة من قبل.');
       await i.deferReply({ flags: 64 });
       const guild = client.guilds.cache.get(a);
       const ch = guild && guild.channels.cache.get(zjCfg(a).reportChannel);
       if (!ch) return await say('روم البلاغات غير محدد، تواصل مع الإدارة.');
       await ch.send({
-        embeds: [{
-          color: 0xdc2626, title: `${cmdEmojis().zj_report || ''} بلاغ زاجل`.trim(), description: msg.text,
-          fields: [{ name: 'المرسل', value: `<@${msg.from}> (${msg.from})` }, { name: 'المبلّغ', value: `<@${msg.to}> (${msg.to})` }],
-          timestamp: new Date(msg.at).toISOString(),
-        }],
-        allowedMentions: { parse: [] },
+        flags: ZJ_V2, allowedMentions: { parse: [] },
+        components: [zjBox(
+          zjText(`## ${cmdEmojis().zj_report || ''} بلاغ زاجل`), ZJ_SEP, zjText(msg.text), ZJ_SEP,
+          zjText(`**المرسل:** <@${msg.from}> (${msg.from})\n**المبلّغ:** <@${msg.to}> (${msg.to})\n**الوقت:** <t:${Math.floor(msg.at / 1000)}:f>`))],
       });
       msg.reported = true;
       dirty = true;
@@ -16299,20 +16311,43 @@ function pageHidden(r) {
     const info = el('p', { class: 'muted' });
     let startBtn = null;
 
+    let view = null;
     function drawJob(job) {
       if (startBtn) startBtn.disabled = !d.canManage || !!(job && job.running);
-      if (!job) return put(prog);
-      const pct = job.total ? Math.floor((job.done / job.total) * 100) : 100;
-      const bar = el('div', { style: `height:14px;width:${pct}%;border-radius:99px;transition:width .6s;background:repeating-linear-gradient(135deg,var(--accent) 0 10px,var(--accent-2) 10px 20px)` });
-      put(prog,
-        el('section', { class: 'panelc' },
-          el('div', { class: 'trow' }, el('h2', {}, job.running ? 'جاري التوزيع' : job.stop ? 'تم إيقاف التوزيع' : 'انتهى التوزيع ✅'), el('h2', {}, pct + '%')),
-          el('div', { style: 'background:#1b1c23;border-radius:99px;overflow:hidden' }, bar),
-          el('small', { class: 'muted' }, `${NF(job.done)} من ${NF(job.total)} · يتحدث حسب استجابة Discord`),
-          job.running ? el('button', { class: 'btn ghost small danger', type: 'button', onclick: () => apiSend('POST', `/api/guild/${gid}/rolesend/stop`).catch((e) => fl.show(errText(e), false)) }, 'إيقاف') : null),
-        el('section', { class: 'panelc' }, job.parts.map((p) =>
-          el('div', { class: 'trow' }, el('b', {}, p.name),
-            el('small', { class: 'muted' }, `نجح ${NF(p.ok)} من ${NF(p.total)}` + (p.fail ? ` · فشل ${NF(p.fail)}` : ''))))));
+      if (!job) return;
+      if (view && view.node.isConnected) { view.job = job; return; }
+      if (!job.running) return;
+      const v = view = { job, shown: 0, last: 0 };
+      const title = el('h2', {}), pct = el('h2', {}), count = el('small', { class: 'muted' });
+      const fill = el('div', { class: 'rd-fill' }), rows = el('section', { class: 'panelc' });
+      const stop = el('button', { class: 'btn ghost small danger', type: 'button', onclick: () => apiSend('POST', `/api/guild/${gid}/rolesend/stop`).catch((e) => fl.show(errText(e), false)) }, 'إيقاف');
+      v.node = el('div', { class: 'stack rd-box' },
+        el('section', { class: 'panelc' }, el('div', { class: 'trow' }, title, pct), el('div', { class: 'rd-track' }, fill), count, stop),
+        rows);
+      put(prog, v.node);
+      const frame = (now) => {
+        if (!v.node.isConnected) return;
+        const j = v.job;
+        const target = j.total ? (j.done / j.total) * 100 : (j.running ? 0 : 100);
+        const dt = v.last ? Math.min(0.1, (now - v.last) / 1000) : 0;
+        v.last = now;
+        v.shown = Math.min(target, v.shown + dt * Math.min(25, Math.max(4, (target - v.shown) * 1.5)));
+        const done = !j.running && v.shown >= target - 0.01;
+        fill.style.width = v.shown + '%';
+        pct.textContent = Math.floor(v.shown + 0.01) + '%';
+        title.textContent = !done ? 'جاري التوزيع' : j.stop ? 'تم إيقاف التوزيع' : 'انتهى التوزيع ✅';
+        count.textContent = `${NF(Math.min(j.done, Math.round(j.total * v.shown / 100)))} من ${NF(j.total)} · يتحدث حسب استجابة Discord`;
+        stop.style.display = j.running ? '' : 'none';
+        if (!done) return requestAnimationFrame(frame);
+        put(rows, j.parts.map((p) => el('div', { class: 'trow' }, el('b', {}, p.name),
+          el('small', { class: 'muted' }, `نجح ${NF(p.ok)} من ${NF(p.total)}` + (p.fail ? ` · فشل ${NF(p.fail)}` : '')))));
+        setTimeout(() => {
+          v.node.classList.add('out');
+          setTimeout(() => { v.node.remove(); if (view === v) view = null; }, 500);
+        }, 5000);
+      };
+      put(rows, job.parts.map((p) => el('div', { class: 'trow' }, el('b', {}, p.name), el('small', { class: 'muted' }, `${NF(p.total)} بانتظار التوزيع`))));
+      requestAnimationFrame(frame);
     }
     function poll() {
       setTimeout(async () => {
@@ -16322,7 +16357,7 @@ function pageHidden(r) {
           drawJob(j.job);
           if (j.job && j.job.running) poll();
         } catch (_) { poll(); }
-      }, 1500);
+      }, 1000);
     }
     async function start(confirm) {
       put(warn);
@@ -16378,7 +16413,32 @@ function pageHidden(r) {
     load();
     return box;
   }
-
+  function zjPreview(gid, get) {
+    const node = el('section', { class: 'panelc' });
+    let last = '', seen = false;
+    const img = (v, cls) => (v ? el('img', { class: cls, src: `/api/guild/${gid}/zajel/img/${v.slice(3)}`, alt: '' }) : null);
+    const btn = (t, cls = '') => el('span', { class: 'zj-btn ' + cls }, t);
+    const draw = () => {
+      const c = get(), now = JSON.stringify(c);
+      if (now === last) return;
+      last = now;
+      put(node,
+        el('label', { class: 'flabel' }, 'شكل رسالة الزاجل'),
+        el('div', { class: 'zj-card' },
+          el('div', { class: 'zj-head' },
+            el('div', {}, el('b', {}, 'الزاجل 🪶'), el('p', {}, 'رسالة من شخص مجهول مرسلة خصيصاً إلى @العضو')),
+            img(c.logo, 'zj-logo')),
+          c.banner ? [el('hr'), img(c.banner, 'zj-wide')] : null,
+          el('hr'), el('small', { class: 'muted' }, 'في حال اكتشاف أي إساءة ستحاسب فوراً'), el('hr'),
+          el('div', { class: 'zj-btns' }, btn('فتح الرسالة 🔎'), btn('إبلاغ 🚨', 'red'), c.mode === 'room' ? btn('زاجل 🪶') : null)),
+        c.line ? el('div', { class: 'zj-card' }, img(c.line, 'zj-wide')) : null);
+    };
+    draw();
+    const t = setInterval(() => {
+      if (node.isConnected) { seen = true; draw(); } else if (seen) clearInterval(t);
+    }, 300);
+    return node;
+  }
   function pageZajel(r) {
     const gid = r.gid;
     const box = el('div', { class: 'page' });
@@ -16449,6 +16509,7 @@ function pageHidden(r) {
         picker('اللوقو الصغير', 'logo'),
         picker('صورة البنل', 'banner'),
         picker('الخط بعد كل رسالة', 'line'),
+                zjPreview(gid, () => cfg),
         bar.node);
       bar.refresh();
     }
@@ -18331,6 +18392,35 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .eyebtn .ico { width: 18px; height: 18px; }
 .eyebtn:hover { background: rgba(255,255,255,.1); color: #fff; }
 .eyebtn.off { color: #f87171; background: rgba(239,68,68,.12); }
+.mitem, .msubitem { transition: opacity .45s ease; }
+.mitem:has(> .eyebtn.off), .msubitem:has(> .eyebtn.off) { opacity: .45; }
+.eyebtn { transition: background .3s, color .3s; }
+.eyebtn.pop { animation: eyepop .45s ease; }
+@keyframes eyepop { 40% { transform: scale(1.35) rotate(-10deg); } }
+.cs-list { transform-origin: top; transform: translateY(-12px) scaleY(.85); transition: opacity .3s ease, transform .38s cubic-bezier(.2,.9,.25,1.1), visibility .38s; }
+.cs.up .cs-list { transform-origin: bottom; transform: translateY(12px) scaleY(.85); }
+.cs.open .cs-list, .cs.up.open .cs-list { transform: none; }
+.cs.open .cs-opt { animation: csin .35s ease both; }
+.cs-opt:nth-child(2) { animation-delay: .03s !important; }
+.cs-opt:nth-child(3) { animation-delay: .06s !important; }
+.cs-opt:nth-child(4) { animation-delay: .09s !important; }
+.cs-opt:nth-child(5) { animation-delay: .12s !important; }
+.cs-opt:nth-child(n+6) { animation-delay: .15s !important; }
+@keyframes csin { from { opacity: 0; transform: translateY(-6px); } }
+.cs-chev { transition: transform .38s ease; }
+.rd-box { animation: csin .4s ease both; transition: opacity .5s, transform .5s; }
+.rd-box.out { opacity: 0; transform: translateY(-10px); }
+.rd-track { height: 14px; border-radius: 99px; overflow: hidden; background: #1b1c23; }
+.rd-fill { height: 100%; width: 0; border-radius: 99px; background: repeating-linear-gradient(135deg, var(--accent) 0 10px, var(--accent-2) 10px 20px); background-size: 28.28px 100%; animation: rdmove .8s linear infinite; }
+@keyframes rdmove { to { background-position: 28.28px 0; } }
+.zj-card { display: grid; gap: 10px; padding: 14px; border-radius: 12px; background: #242428; border: 1px solid #36363d; }
+.zj-card hr { width: 100%; border: 0; border-top: 1px solid #3f3f46; }
+.zj-head { display: flex; justify-content: space-between; gap: 12px; }
+.zj-logo { width: 72px; height: 72px; border-radius: 10px; object-fit: cover; flex: none; }
+.zj-wide { width: 100%; border-radius: 8px; display: block; }
+.zj-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.zj-btn { padding: 8px 14px; border-radius: 8px; background: #3a3a41; font-weight: 700; font-size: .85rem; }
+.zj-btn.red { background: #da373c; }
 `;
 
 
