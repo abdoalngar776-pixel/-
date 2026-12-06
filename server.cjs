@@ -10001,7 +10001,7 @@ app.get('/api/guild/:id/approvals', auth, wrap(async (req, res) => {
     role: r.role ? ((cg.roles.cache.get(r.role) || {}).name || 'رتبة محذوفة') : '', days: r.days || 0, reason: r.reason, at: r.at,
     status: r.status, err: r.err || '', reviewerName: await nm(r.reviewer), doneAt: r.doneAt || 0,
   })));
-  res.json({ canManage: info.canManage, me, types: APV_TYPES, counts, pendingByType, list });
+  res.json({ canManage: info.canManage, me, types: APV_TYPES, counts, pendingByType, list, roles: roleList(info.id) });
 }));
 app.post('/api/guild/:id/approvals/bulk', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
@@ -10026,7 +10026,34 @@ app.post('/api/guild/:id/approvals/:rid/decide', auth, wrap(async (req, res) => 
   catch (e) { if (e.code) return res.status(400).json({ error: e.code }); throw e; }
   res.json({ ok: true, status: r.status });
 }));
-
+app.post('/api/guild/:id/approvals/request', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const cg = client.guilds.cache.get(info.id), b = req.body || {}, uid = req.session.user.id;
+  const kind = b.type, target = String(b.target || '').trim(), reason = String(b.reason || '').trim().slice(0, 300);
+  if (!['role', 'longban'].includes(kind)) return res.status(400).json({ error: 'bad_value' });
+  if (!SNOW.test(target) || target === uid) return res.status(400).json({ error: 'apv_target' });
+  if (!reason) return res.status(400).json({ error: 'lea_reason' });
+  const tu = await getUser(target);
+  if (!tu || tu.bot) return res.status(400).json({ error: 'apv_target' });
+  let type = kind, roleId = null, days = 0;
+  if (kind === 'role') {
+    const role = SNOW.test(String(b.role)) && cg.roles.cache.get(String(b.role));
+    if (!role) return res.status(400).json({ error: 'bad_role' });
+    roleId = role.id;
+    if (DANGER_PERMS.some((p) => role.permissions.has(PermissionFlagsBits[p]))) type = 'sensitive';
+  } else {
+    days = parseInt(b.days, 10) || 0;
+    if (!(days >= 0 && days <= 3650)) return res.status(400).json({ error: 'bad_value' });
+  }
+  const r = { id: newId(), type, by: uid, target, role: roleId, days, reason, at: Date.now(), status: 'pending' };
+  const err = await apvCheck(cg, r);
+  if (err) return res.status(400).json({ error: 'apv_check', detail: err });
+  const store = apvStore(info.id);
+  const keys = Object.keys(store);
+  if (keys.length > 1000) for (const k of keys.sort((a, c) => store[a].at - store[c].at).slice(0, keys.length - 1000)) delete store[k];
+  store[r.id] = r; dirty = true;
+  res.json({ ok: true });
+}));
 // ---------- /request ----------
 const APV_CMD = {
   name: 'request', description: 'طلب موافقة (ترقية / رتبة حساسة / حظر طويل)', dmPermission: false,
@@ -17874,6 +17901,7 @@ function pageHidden(r) {
     wk_title: 'اكتب العنوان (حتى 120 حرف).',
     apv_self: 'ما بتقدر تراجع طلبك بنفسك.',
     apv_done: 'هذا الطلب تمت معالجته.',
+        apv_target: 'اكتب ايدي عضو صحيح (مو نفسك ولا بوت).',
   });
   function pageApprovals(r) {
     const gid = r.gid;
@@ -17932,6 +17960,52 @@ function pageHidden(r) {
         el('button', { class: 'btn ghost wide danger', type: 'button', disabled: !d.canManage || !n, onclick: () => bulkDo('reject', n) }, `رفض جماعي (${AR(n)})`));
       const l = d.list.filter((x) => !type || x.type === type);
       put(out, l.length ? l.map(card) : el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, icon('checkcircle')), el('h3', {}, 'ما فيه طلبات هنا.')));
+    }    function requestForm() {
+      const f = { type: 'role', target: '', role: '', days: 0, reason: '' };
+      const holder = el('div', { class: 'stack tight' });
+      const lbl = (t) => el('label', { class: 'flabel' }, t);
+      const draw = () => {
+        const ro = !d.canManage;
+        const typeSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'نوع الطلب' },
+          [['role', 'ترقية / رتبة'], ['longban', 'حظر طويل']].map(([v, t]) => el('option', { value: v, selected: v === f.type }, t)));
+        typeSel.addEventListener('change', () => { f.type = typeSel.value; draw(); });
+        const target = el('input', { class: 'inp', type: 'text', inputmode: 'numeric', placeholder: 'ايدي العضو (User ID)', disabled: ro, 'aria-label': 'ايدي العضو' });
+        target.value = f.target;
+        target.addEventListener('input', () => { f.target = target.value; });
+        const roleSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'الرتبة' },
+          el('option', { value: '' }, '— اختر الرتبة —'),
+          (d.roles || []).map((x) => el('option', { value: x.id, selected: x.id === f.role }, x.name)));
+        roleSel.addEventListener('change', () => { f.role = roleSel.value; });
+        const days = el('input', { class: 'inp', type: 'number', min: 0, max: 3650, value: f.days, disabled: ro, 'aria-label': 'مدة الحظر' });
+        days.addEventListener('input', () => { f.days = parseInt(days.value, 10) || 0; });
+        const reason = el('textarea', { class: 'inp ta', rows: 3, maxlength: 300, placeholder: 'اكتب سبب الطلب...', disabled: ro, 'aria-label': 'السبب' });
+        reason.value = f.reason;
+        reason.addEventListener('input', () => { f.reason = reason.value; });
+        const send = el('button', { class: 'btn primary wide', type: 'button', disabled: ro, onclick: async () => {
+          send.disabled = true;
+          try {
+            await apiSend('POST', `/api/guild/${gid}/approvals/request`, f);
+            fl.show('انرسل الطلب لمركز الموافقات ✅');
+            f.target = ''; f.role = ''; f.days = 0; f.reason = '';
+            draw();
+            reload();
+          } catch (e) {
+            fl.show(e.code === 'apv_check' && e.detail ? e.detail : errText(e), false);
+            send.disabled = ro;
+          }
+        } }, icon('send'), 'إرسال الطلب');
+        put(holder,
+          lbl('نوع الطلب'), typeSel,
+          lbl('العضو المستهدف'), target,
+          f.type === 'role' ? [lbl('الرتبة'), roleSel] : [lbl('مدة الحظر بالأيام (0 = دائم)'), days],
+          lbl('السبب'), reason,
+          send);
+      };
+      draw();
+      return el('section', { class: 'panelc' },
+        el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('send')), el('h2', {}, 'إنشاء طلب جديد')),
+        el('p', { class: 'muted' }, 'نفس أمر /request بالديسكورد. الطلب بيظهر بالقائمة فوق وغيرك من الإدارة يراجعه. الرتب الحساسة بتتحول لنوع "رتبة حساسة" تلقائياً.'),
+        holder);
     }
     async function init() {
       try { await fetchData(); } catch (e) { put(box, errorBox(init)); return; }
@@ -17946,10 +18020,11 @@ function pageHidden(r) {
         !d.canManage ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر للمراجعة.') : null,
         el('section', { class: 'panelc' },
           el('p', { class: 'muted' }, 'قبل التنفيذ يعيد النظام فحص صلاحيات صاحب الطلب — لو تغيّر شي، الطلب يفشل بدل ما ينفذ. وما أحد يراجع طلبه بنفسه.'),
-          el('small', { class: 'muted' }, 'الطلبات تنرسل من ديسكورد بأمر /request'),
+          el('small', { class: 'muted' }, 'الطلبات تنرسل من المربع تحت أو من ديسكورد بأمر /request'),
           tabsBox,
           el('label', { class: 'flabel' }, 'النوع'), typeSel,
-          bulk, out));
+          bulk, out),
+        requestForm());
       drawAll();
     }
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
