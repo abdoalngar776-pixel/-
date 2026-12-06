@@ -401,6 +401,7 @@ function startBot(withMembers = true) {
           client.on(Events.MessageCreate, onVent);
             client.on(Events.MessageCreate, onOwnerEmbed);
             client.on(Events.MessageCreate, onKickChannel);
+              client.on(Events.MessageCreate, onBoost);
   client.on(Events.InteractionCreate, onEmbedInteraction);
   client.on(Events.InteractionCreate, onTempVoiceInteraction);
     client.on(Events.InteractionCreate, onNaghamInteraction);
@@ -987,7 +988,7 @@ const CL_SEC = {
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
   autoline: 'الخط التلقائي', autoreact: 'التفاعل التلقائي', autotops: 'نظام التوبات', levels: 'نظام المستويات', embeds: 'إيمبد',
   vent: 'نظام الفضفضة', chsync: 'تنظيم القنوات', tempvoice: 'الروم المؤقت', tickets: 'التذاكر', tkshort: 'اختصارات التذاكر',
-  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', temprole: 'الرتب المؤقتة', sticky: 'الرسائل المثبّتة', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', afk: 'AFK', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',
+  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', temprole: 'الرتب المؤقتة', sticky: 'الرسائل المثبّتة', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', afk: 'AFK', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',boosts: 'البوستات',
 };
 const CL_SKIP = new Set(['upload', 'embimg', 'test', 'bg']);
 app.use('/api/guild/:id', (req, res, next) => {
@@ -10936,7 +10937,106 @@ app.delete('/api/guild/:id/afk/member/:uid', auth, wrap(async (req, res) => {
   delete dbr('afk', info.id)[req.params.uid];
   dirty = true;
   res.json({ ok: true });
+}));// ===================== البوستات =====================
+const BST_TYPES = [8, 9, 10, 11];   // أنواع رسائل النظام الخاصة بالبوست
+const BST_DEF_COLOR = '#8a43f9';
+function bstEmbed(e) {
+  if (!e || typeof e !== 'object') return null;
+  const s = (v, m) => String(v == null ? '' : v).slice(0, m);
+  const u = (v) => { const t = s(v, 500).trim(); if (!t) return ''; const x = safeUrl(t); return x === null ? '' : x; };
+  return {
+    color: COLOR_RE.test(String(e.color)) ? e.color : BST_DEF_COLOR,
+    authorName: s(e.authorName, 256), title: s(e.title, 256), description: s(e.description, 4000),
+    thumbnail: u(e.thumbnail), image: u(e.image), footer: s(e.footer, 2048),
+  };
+}
+const bstPart = (o) => ({ text: String((o && o.text) || '').slice(0, 1000), embed: bstEmbed(o && o.embed) });
+function bstClean(b, chans) {
+  const ch = (v) => {
+    if (!v) return null;
+    const t = String(v);
+    if (!chans) return SNOW.test(t) ? t : null;
+    if (!chans.has(t)) throw codeErr('bad_channel');
+    return t;
+  };
+  const l = b.log || {}, dm = b.dm || {};
+  return {
+    enabled: b.enabled === true,
+    channel: ch(b.channel),
+    msg: bstPart(b.msg),
+    dm: { enabled: dm.enabled === true, ...bstPart(dm) },
+    log: { enabled: l.enabled === true, channel: ch(l.channel), color: COLOR_RE.test(String(l.color)) ? l.color : BST_DEF_COLOR },
+  };
+}
+const bstCfg = (gid) => bstClean(((db.settings[gid] || {}).boosts) || {}, null);
+
+app.get('/api/guild/:id/boosts', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  res.json({ canManage: info.canManage, channels: textChannels(info.id), cfg: bstCfg(info.id) });
 }));
+app.put('/api/guild/:id/boosts', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = (req.body || {}).cfg;
+  if (!b || typeof b !== 'object') return res.status(400).json({ error: 'bad_value' });
+  let next;
+  try { next = bstClean(b, new Set(textChannels(info.id).map((c) => c.id))); }
+  catch (e) { if (e.code) return res.status(400).json({ error: e.code }); throw e; }
+  S(info.id).boosts = next;
+  dirty = true;
+  res.json({ ok: true });
+}));
+
+const bstFill = (t, vars) => String(t || '').replace(/\[(\w+)\]/g, (x, k) => (has(vars, k) ? String(vars[k]) : x));
+function bstBuild(part, vars) {
+  const out = {};
+  const content = bstFill(part.text, vars).slice(0, 2000);
+  if (content.trim()) out.content = content;
+  const e = part.embed;
+  if (e) {
+    const emb = new EmbedBuilder().setColor(parseInt((e.color || BST_DEF_COLOR).slice(1), 16));
+    let any = false;
+    if (e.authorName) { emb.setAuthor({ name: bstFill(e.authorName, vars).slice(0, 256) }); any = true; }
+    if (e.title) { emb.setTitle(bstFill(e.title, vars).slice(0, 256)); any = true; }
+    if (e.description) { emb.setDescription(bstFill(e.description, vars).slice(0, 4000)); any = true; }
+    if (e.thumbnail) { emb.setThumbnail(e.thumbnail); any = true; }
+    if (e.image) { emb.setImage(e.image); any = true; }
+    if (e.footer) { emb.setFooter({ text: bstFill(e.footer, vars).slice(0, 2048) }); any = true; }
+    if (any) out.embeds = [emb];
+  }
+  return out;
+}
+// يشتغل مع كل رسالة نظام "بوست" (تنرسل بكل مرة يعمل فيها العضو بوست)
+async function onBoost(msg) {
+  if (!msg.guildId || !msg.guild || !msg.author || !BST_TYPES.includes(msg.type)) return;
+  const c = bstCfg(msg.guildId);
+  if (!c.enabled && !c.log.enabled) return;
+  const g = msg.guild, u = msg.author;
+  const m = msg.member || (await g.members.fetch(u.id).catch(() => null));
+  const vars = {
+    user: `<@${u.id}>`, globalName: u.globalName || u.username, displayName: m ? m.displayName : (u.globalName || u.username),
+    userName: u.username, totalBoosts: g.premiumSubscriptionCount || 0, serverName: g.name,
+  };
+  const send = async (target, part) => {
+    const body = bstBuild(part, vars);
+    if (!body.content && !body.embeds) return;
+    await target.send({ ...body, allowedMentions: { users: [u.id] } }).catch(() => {});
+  };
+  if (c.enabled) {
+    const ch = c.channel && g.channels.cache.get(c.channel);
+    if (ch && typeof ch.send === 'function') await send(ch, c.msg);
+    if (c.dm.enabled) await send(u, c.dm);
+  }
+  if (c.log.enabled) {
+    const lc = c.log.channel && g.channels.cache.get(c.log.channel);
+    if (lc && typeof lc.send === 'function') {
+      const e = new EmbedBuilder().setColor(parseInt(c.log.color.slice(1), 16))
+        .setAuthor({ name: u.globalName || u.username, iconURL: u.displayAvatarURL({ size: 64 }) })
+        .setDescription(`🚀 <@${u.id}> قام بعمل بوست للسيرفر\n**إجمالي البوستات:** ${vars.totalBoosts}`)
+        .setThumbnail(u.displayAvatarURL({ size: 256 })).setTimestamp();
+      lc.send({ embeds: [e], allowedMentions: { parse: [] } }).catch(() => {});
+    }
+  }
+}
 setInterval(() => staffSweep().catch(() => {}), 30000);
 app.listen(PORT, () => console.log(`OPS COIN site running on http://localhost:${PORT}`));
 
@@ -17024,6 +17124,7 @@ const getLists = async () => {
       { id: 'levels', label: 'نظام المستويات', ic: 'trend', href: `${base}/levels` },
       { id: 'embeds', label: 'إيمبد', ic: 'embed', href: `${base}/embeds` },
       { id: 'vent', label: 'نظام الفضفضة', ic: 'chat', href: `${base}/vent` },
+            { id: 'boosts', label: 'البوستات', ic: 'gem', href: `${base}/boosts`, badge: 'جديد' },
       { id: 'chsync', label: 'تنظيم القنوات', ic: 'broom', href: `${base}/chsync` },
       { id: 'tempvoice', label: 'الروم المؤقت', ic: 'mic', href: `${base}/tempvoice` },
             { id: 'nagham', label: 'نغم (الموسيقى)', ic: 'music', href: `${base}/nagham`, badge: 'جديد' },
@@ -19284,6 +19385,172 @@ function pageHidden(r) {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
+  }  // =====================  البوستات  =====================
+  Object.assign(ICONS, {
+    gem: '<path d="M6 3h12l4 6-10 12L2 9z"/><path d="M2 9h20M9 3l3 6 3-6M12 21L9 9M12 21l3-12"/>',
+  });
+  function pageBoosts(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    const PAL = ['#ff0000', '#ffa500', '#ffff00', '#008000', '#0000ff', '#4b0082', '#ee82ee'];
+    const VARS = [['[user]', 'منشن للمستخدم'], ['[globalName]', 'الاسم العام'], ['[displayName]', 'اسم العرض للمستخدم'], ['[userName]', 'اسم المستخدم'], ['[totalBoosts]', 'إجمالي البوستات في السيرفر'], ['[serverName]', 'اسم السيرفر']];
+    const blankEmbed = () => ({ color: '#8a43f9', authorName: '', title: '', description: '', thumbnail: '', image: '', footer: '' });
+    let d = null, cfg = null, base = null, bar = null, tab = 'settings';
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/boosts`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg); base = clone(d.cfg);
+      build();
+    }
+    async function save() {
+      try {
+        await apiSend('PUT', `/api/guild/${gid}/boosts`, { cfg });
+        base = clone(cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        bar.refresh();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+
+    // سواتشات الألوان + اختيار اللون + كود الهيكس
+    function colorRow(obj, key, ro, after) {
+      const hex = el('input', { class: 'inp', type: 'text', maxlength: 7, dir: 'ltr', disabled: ro, 'aria-label': 'كود اللون' });
+      const pick = el('input', { type: 'color', class: 'colorin big', disabled: ro, 'aria-label': 'اختيار اللون' });
+      const sw = el('div', { class: 'swatches' });
+      const drawSw = () => put(sw, PAL.map((c) => el('button', {
+        type: 'button', class: 'swatch' + (obj[key] === c ? ' on' : ''), style: 'background:' + c, disabled: ro, 'aria-label': c,
+        onclick: () => set(c),
+      })));
+      const set = (v) => { obj[key] = v; hex.value = v; pick.value = v; drawSw(); touch(); if (after) after(); };
+      hex.value = obj[key]; pick.value = obj[key];
+      hex.addEventListener('input', () => { if (/^#[0-9a-f]{6}$/i.test(hex.value)) set(hex.value.toLowerCase()); });
+      pick.addEventListener('input', () => set(pick.value));
+      drawSw();
+      return el('div', { class: 'stack tight' }, sw, el('div', { class: 'subrow' }, pick, hex));
+    }
+
+    // محرر الرسالة: نص + (إضافة إمبد) + المتغيرات
+    function msgEditor(part, ro) {
+      const ta = el('textarea', { class: 'inp ta', rows: 4, maxlength: 1000, placeholder: 'النص', disabled: ro, 'aria-label': 'نص الرسالة' });
+      ta.value = part.text;
+      const cnt = el('small', { class: 'muted mono' });
+      const upd = () => { cnt.textContent = `${ta.value.length}/1000`; };
+      let last = ta;
+      ta.addEventListener('input', () => { part.text = ta.value; upd(); touch(); });
+      ta.addEventListener('focus', () => { last = ta; });
+      upd();
+      const ins = (t) => {
+        if (ro) return;
+        const s = last.selectionStart == null ? last.value.length : last.selectionStart;
+        const e = last.selectionEnd == null ? s : last.selectionEnd;
+        last.value = last.value.slice(0, s) + t + last.value.slice(e);
+        last.selectionStart = last.selectionEnd = s + t.length;
+        last.dispatchEvent(new Event('input'));
+        last.focus();
+      };
+
+      const embHolder = el('div', {});
+      const drawEmb = () => {
+        if (!part.embed) {
+          return put(embHolder, el('button', {
+            class: 'addbox', type: 'button', disabled: ro,
+            onclick: () => { part.embed = blankEmbed(); drawEmb(); touch(); },
+          }, icon('plus'), 'إضافة إمبد'));
+        }
+        const e = part.embed;
+        const tin = (key, ph, max, track) => {
+          const x = el('input', { class: 'inp', type: 'text', maxlength: max, placeholder: ph, disabled: ro, 'aria-label': ph });
+          x.value = e[key] || '';
+          x.addEventListener('input', () => { e[key] = x.value; touch(); });
+          if (track) x.addEventListener('focus', () => { last = x; });
+          return x;
+        };
+        const desc = el('textarea', { class: 'inp ta', rows: 4, maxlength: 4000, placeholder: 'وصف الإمبد', disabled: ro, 'aria-label': 'وصف الإمبد' });
+        desc.value = e.description;
+        desc.addEventListener('input', () => { e.description = desc.value; touch(); });
+        desc.addEventListener('focus', () => { last = desc; });
+        const eb = el('div', { class: 'embbox', style: 'border-inline-start-color:' + e.color },
+          tin('authorName', 'المؤلف', 256, true),
+          tin('title', 'العنوان', 256, true),
+          desc,
+          tin('thumbnail', 'رابط الصورة المصغرة (https)', 500, false),
+          tin('image', 'رابط الصورة الكبيرة (https)', 500, false),
+          tin('footer', 'النص السفلي (Footer)', 2048, true),
+          colorRow(e, 'color', ro, () => { eb.style.borderInlineStartColor = e.color; }),
+          el('div', { class: 'btnrow end' },
+            el('button', {
+              class: 'btn ghost small danger', type: 'button', disabled: ro,
+              onclick: () => { part.embed = null; last = ta; drawEmb(); touch(); },
+            }, icon('trash'), 'حذف الإمبد')));
+        put(embHolder, eb);
+      };
+      drawEmb();
+
+      return el('div', { class: 'stack' },
+        el('div', { class: 'rowbar' }, el('label', { class: 'flabel' }, 'رسالة'), cnt),
+        ta, embHolder,
+        el('div', { class: 'flabel' }, 'المتغيرات'),
+        el('div', { class: 'vgrid' }, VARS.map(([k, t]) =>
+          el('button', { type: 'button', class: 'vchip', disabled: ro, onclick: () => ins(k) }, el('code', { dir: 'ltr' }, k), el('small', {}, t)))));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const sw = (on, fn) => { const s = toggle(on, (v) => { fn(v); touch(); }, ro); s.classList.add('green'); return s; };
+      const chSel = (val, fn, label) => {
+        const s = el('select', { class: 'sel full', disabled: ro, 'aria-label': label },
+          el('option', { value: '' }, 'اختر الروم...'),
+          d.channels.map((c) => el('option', { value: c.id, selected: c.id === val }, '# ' + c.name)));
+        s.addEventListener('change', () => { fn(s.value || null); touch(); });
+        return s;
+      };
+      const pane = el('div', { class: 'stack' });
+      const tabsBox = el('div', { class: 'ptabs', role: 'tablist' });
+      const drawTabs = () => put(tabsBox, [['settings', 'الإعدادات'], ['log', 'السجل']].map(([id, l]) =>
+        el('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === id), class: 'ptab' + (tab === id ? ' on' : ''),
+          onclick: () => { tab = id; drawTabs(); drawPane(); } }, l)));
+
+      const settingsPane = () => [
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('gem')), el('h2', {}, 'إعدادات')),
+          el('div', { class: 'sep' }),
+          el('label', { class: 'flabel' }, 'الروم'),
+          chSel(cfg.channel, (v) => { cfg.channel = v; }, 'الروم'),
+          msgEditor(cfg.msg, ro)),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'trow' },
+            el('h2', {}, 'إرسال إلى خاص العضو'),
+            sw(cfg.dm.enabled, (v) => { cfg.dm.enabled = v; })),
+          el('div', { class: 'sep' }),
+          msgEditor(cfg.dm, ro)),
+      ];
+      const logPane = () => el('section', { class: 'panelc' },
+        el('div', { class: 'trow' }, el('h2', {}, 'سجل البوستات'), sw(cfg.log.enabled, (v) => { cfg.log.enabled = v; })),
+        el('div', { class: 'sep' }),
+        el('label', { class: 'flabel' }, 'الروم'),
+        chSel(cfg.log.channel, (v) => { cfg.log.channel = v; }, 'روم السجل'),
+        el('label', { class: 'flabel' }, 'لون الأمبد'),
+        colorRow(cfg.log, 'color', ro));
+      const drawPane = () => put(pane, tab === 'settings' ? settingsPane() : logPane());
+
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('div', { class: 'trow' },
+          el('div', {},
+            el('h1', { class: 'greet' }, 'البوستات'),
+            el('p', { class: 'lead' }, 'إرسال رسالة شكر أو إشعار تلقائيًا كلما قام عضو بعمل بوست للسيرفر.')),
+          sw(cfg.enabled, (v) => { cfg.enabled = v; })),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
+        tabsBox, pane, bar.node);
+      drawTabs(); drawPane(); bar.refresh();
+    }
+
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
   }
   function guildPage(r) {
     switch (r.page) {
@@ -19324,6 +19591,7 @@ function pageHidden(r) {
       case 'board': return pageWork(r, 'board');
       case 'zajel': return pageZajel(r);
       case 'vent': return pageVent(r);
+            case 'boosts': return pageBoosts(r);
       case 'tickets': return pageTickets(r);
             case 'tktlog': return pageTktLog(r);
                   case 'tktshort': return pageTktShortcuts(r);
