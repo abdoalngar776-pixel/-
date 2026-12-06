@@ -1538,8 +1538,7 @@ const ZJ_V2 = 1 << 15;
 const zjText = (content) => ({ type: 10, content });
 const ZJ_SEP = { type: 14, divider: true, spacing: 1 };
 const zjBox = (...components) => ({ type: 17, components });   // بدون accent_color = بدون لون
-const zjBig = (text) => zjText('## الرسالة:\n' + String(text).split('\n').map((l) => (l.trim() ? '## ' + l : l)).join('\n'));
-function zjCard(cfg, description, buttons) {
+const zjBig = (text) => zjText('**✉️ الرسالة:**\n```\n' + String(text).replace(/```/g, '`\u200b``') + '\n```\n-# 🔒 هذه الرسالة خاصة، ما بيشوفها غيرك ───────────');function zjCard(cfg, description, buttons) {
   const files = [];
   const logo = zjFile(cfg.logo, 'logo');
   const banner = zjFile(cfg.banner, 'banner');
@@ -17144,7 +17143,11 @@ function pageHidden(r) {
     const r = parse();
     const my = ++token;
     const miss = r.ctx === 'guild' ? allGuilds.find((x) => x.id === r.gid && !x.botIn) : null;
-    drawDrawer(miss ? { ctx: 'home', page: 'servers' } : r);
+    const oldMenu = document.querySelector('#panel .menu');
+const menuTop = oldMenu ? oldMenu.scrollTop : 0;
+drawDrawer(miss ? { ctx: 'home', page: 'servers' } : r);
+const newMenu = document.querySelector('#panel .menu');
+if (newMenu) newMenu.scrollTop = menuTop;
     put(view, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     try {
       let node;
