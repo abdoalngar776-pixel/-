@@ -7604,7 +7604,8 @@ app.post('/api/guild/:id/tickets/send', auth, wrap(async (req, res) => {
         body: pb, files, query: new URLSearchParams({ wait: 'true' }), auth: false,
       });
     }
-S(info.id)[tkKey(slot)] = { ...cfg, panel: { ...cfg.panel, messageId:m.id, msgChannel: ch.id } };    dirty = true;
+    S(info.id)[tkKey(slot)] = { ...cfg, panel: { ...cfg.panel, messageId: m.id, msgChannel: ch.id } };
+    dirty = true;
     res.json({ ok: true, updated, messageId: m.id, url: `https://discord.com/channels/${info.id}/${ch.id}/${m.id}` });
   } catch (e) { res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
 }));
@@ -7871,7 +7872,9 @@ async function tkOpen(i, optId, reason, slot = 1) {
       permissionOverwrites: ow, reason: 'OPS: ticket',
     });
     const room = {
-owner: i.user.id, reason, roles, claimer: null, at: Date.now(), n,msg: null, closed: false, sa: false, slot,      snap: { name: opt.name, message: opt.message, image: opt.image },
+      owner: i.user.id, reason, roles, claimer: null, at: Date.now(), n,
+      msg: null, closed: false, sa: false, slot,
+      snap: { name: opt.name, message: opt.message, image: opt.image },
     };
     st.rooms[ch.id] = room;
     dirty = true;
@@ -7988,7 +7991,17 @@ async function tkDelete(guild, ch, room, closer) {
   } catch (e) { console.error('[tklog]', e.message); }
   setTimeout(() => ch.delete('OPS: ticket deleted').catch(() => {}), 3000);
 }
-
+async function tkResetPanel(i, cfg, slot) {
+  try {
+    const hooks = await i.channel.fetchWebhooks();
+    const wh = hooks.find((h) => h.owner && h.owner.id === client.user.id);
+    if (!wh) return;
+    await client.rest.patch(Routes.webhookMessage(wh.id, wh.token, i.message.id), {
+      body: { components: tkPanelBody(cfg, slot).components },
+      auth: false,
+    });
+  } catch (_) {}
+}
 // ---------- التفاعلات ----------
 async function onTicketInteraction(i) {
   try {
@@ -8030,7 +8043,7 @@ async function onTicketInteraction(i) {
       const cfg = tkCfg(i.guildId, slot);
       const sel = i.isStringSelectMenu();
       const optId = sel ? i.values[0] : b;
-      if (sel) i.message.edit({ components: tkPanelBody(cfg, slot).components }).catch(() => {});
+      if (sel) tkResetPanel(i, cfg, slot);
       if (slot > 1 && !isPremium(i.guildId)) return void (await ephem('⚠️ هذه اللوحة تتطلب اشتراك بريميوم نشط بالسيرفر.'));
       if (!cfg.enabled) return void (await ephem('⚠️ نظام التذاكر معطل حالياً.'));
       if (!cfg.options.some((o) => o.id === optId)) return void (await ephem('⚠️ هذا الخيار لم يعد متاحاً.'));
@@ -8235,7 +8248,7 @@ const TK_SHORT_ITEMS = [
     components: [{ type: 17, components: [{ type: 10, content: applyEmo(content).slice(0, 4000) }] }],
   };
 }async function tkHookPost(guildId, chId, body) {
-  const cfg = tkCfg(guildId);
+  const cfg = tkCfg(guildId, (((db.tickets || {})[guildId] || {}).rooms || {})[chId] ? ((db.tickets[guildId].rooms[chId]).slot || 1) : 1);
   if (!cfg.whName && !cfg.whAvatar) return null;
   const guild = client.guilds.cache.get(guildId);
   const ch = guild && guild.channels.cache.get(chId);
@@ -8247,7 +8260,8 @@ const TK_SHORT_ITEMS = [
     const payload = { ...body, username: cfg.whName || undefined };
     const av = tkAvUrl(cfg.whAvatar);
     if (av) payload.avatarURL = av;
-    return await wh.send(payload);
+    const sent = await wh.send(payload);
+    return sent || null;
   } catch (_) { return null; }
 }
 const tkSend = async (chId, content, allowed) => {
