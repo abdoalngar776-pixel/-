@@ -7463,8 +7463,10 @@ function tkPost(chId, body, ref) {
   return client.rest.post(Routes.channelMessages(chId), f ? { body, files: [{ name: f.name, data: f.data }] } : { body });
 }
 
-function tkCfg(gid) {
-  const s = (db.settings[gid] || {}).tickets || {};
+const tkSlot = (v) => { const n = parseInt(v, 10); return n === 2 || n === 3 ? n : 1; };
+const tkKey = (slot) => (slot > 1 ? 'tickets' + slot : 'tickets');
+function tkCfg(gid, slot) {
+  const s = (db.settings[gid] || {})[tkKey(tkSlot(slot))] || {};
   const d = jcopy(TK_DEF);
   return {
     ...d, ...s,
@@ -7551,7 +7553,7 @@ app.get('/api/guild/:id/tickets', auth, wrap(async (req, res) => {
     canManage: info.canManage, roles: roleList(info.id), channels: textChannels(info.id),
     categories: [...cg.channels.cache.values()].filter((c) => c.type === ChannelType.GuildCategory)
       .sort((x, y) => x.rawPosition - y.rawPosition).map((c) => ({ id: c.id, name: c.name })),
-    cfg: tkCfg(info.id),
+    cfg: tkCfg(info.id, req.query.slot), guildPremium: isPremium(info.id),
   });
 }));
 
@@ -7560,23 +7562,27 @@ app.put('/api/guild/:id/tickets', auth, wrap(async (req, res) => {
   let cfg;
   try { cfg = tkClean((req.body || {}).cfg, info.id); }
   catch (e) { if (e.code) return res.status(400).json({ error: e.code }); throw e; }
-  cfg.panel.messageId = tkCfg(info.id).panel.messageId;
-  cfg.panel.msgChannel = tkCfg(info.id).panel.msgChannel;
-  S(info.id).tickets = cfg;
+  const slot = tkSlot(req.query.slot);
+  if (slot > 1 && !isPremium(info.id)) return res.status(403).json({ error: 'premium_required' });
+  cfg.panel.messageId = tkCfg(info.id, slot).panel.messageId;
+  cfg.panel.msgChannel = tkCfg(info.id, slot).panel.msgChannel;
+  S(info.id)[tkKey(slot)] = cfg;
   dirty = true;
   res.json({ ok: true });
 }));
 
 app.post('/api/guild/:id/tickets/send', auth, wrap(async (req, res) => {
   const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
-  const cfg = tkCfg(info.id);
+  const slot = tkSlot(req.query.slot);
+  if (slot > 1 && !isPremium(info.id)) return res.status(403).json({ error: 'premium_required' });
+  const cfg = tkCfg(info.id, slot);
   const cg = client.guilds.cache.get(info.id);
   const ch = cfg.panel.channel && cg.channels.cache.get(cfg.panel.channel);
   if (!ch || typeof ch.fetchWebhooks !== 'function') return res.status(400).json({ error: 'no_channel' });
   try {
     const f = tkImgFile(cfg.panel.image);
     const files = f ? [{ name: f.name, data: f.data }] : [];
-    const body = tkPanelBody(cfg);
+    const body = tkPanelBody(cfg, slot);
     const hooks = await ch.fetchWebhooks();
     let wh = hooks.find((h) => h.owner && h.owner.id === client.user.id);
     if (!wh) wh = await ch.createWebhook({ name: cfg.whName || 'Tickets', reason: 'OPS: ticket panel' });
@@ -7598,8 +7604,7 @@ app.post('/api/guild/:id/tickets/send', auth, wrap(async (req, res) => {
         body: pb, files, query: new URLSearchParams({ wait: 'true' }), auth: false,
       });
     }
-    S(info.id).tickets = { ...cfg, panel: { ...cfg.panel, messageId: m.id, msgChannel: ch.id } };
-    dirty = true;
+S(info.id)[tkKey(slot)] = { ...cfg, panel: { ...cfg.panel, messageId:m.id, msgChannel: ch.id } };    dirty = true;
     res.json({ ok: true, updated, messageId: m.id, url: `https://discord.com/channels/${info.id}/${ch.id}/${m.id}` });
   } catch (e) { res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
 }));
@@ -7698,7 +7703,7 @@ app.get('/transcripts/:gid/:tid/txt', wrap(tkView(true)));
 // ---------- بناء الرسائل ----------
 const tkEmoji = (e) => { const m = /^<(a?):(\w{1,32}):(\d{15,25})>$/.exec(e || ''); return m ? { id: m[3], name: m[2], animated: !!m[1] } : { name: e }; };
 
-function tkPanelBody(cfg) {
+function tkPanelBody(cfg, slot = 1) {
   const p = cfg.panel;
   const embed = { color: parseInt(String(p.color || '#fbbf24').slice(1), 16), description: p.description || 'اضغط لفتح تذكرة.' };
   if (p.title) embed.title = p.title;
@@ -7708,14 +7713,14 @@ function tkPanelBody(cfg) {
   let components = [];
   if (cfg.mode === 'select') {
     components = [{ type: 1, components: [{
-      type: 3, custom_id: 'tkp:s', placeholder: 'اختر نوع التذكرة...',
+      type: 3, custom_id: `tkp:s:0:${slot}`, placeholder: 'اختر نوع التذكرة...',
       options: O.map((o) => Object.assign({ label: o.name.slice(0, 100), value: o.id }, o.emoji ? { emoji: tkEmoji(o.emoji) } : {})),
     }] }];
   } else {
     O.forEach((o, i) => {
       if (i % 5 === 0) components.push({ type: 1, components: [] });
       components[components.length - 1].components.push(Object.assign(
-        { type: 2, style: EMB_STYLE[o.style] || 1, custom_id: `tkp:b:${o.id}`, label: o.name.slice(0, 80) },
+        { type: 2, style: EMB_STYLE[o.style] || 1, custom_id: `tkp:b:${o.id}:${slot}`, label: o.name.slice(0, 80) },
         o.emoji ? { emoji: tkEmoji(o.emoji) } : {}));
     });
   }
@@ -7831,17 +7836,18 @@ function tkRatingBody(guild, room) {
   return {
     embeds: [{ color: 0xfbbf24, title: '⭐ قيّم الدعم الفني', description: 'كيف كانت تجربتك مع الدعم؟ اختر عدد النجوم.', footer: { text: guild.name } }],
     components: [{ type: 1, components: [1, 2, 3, 4, 5].map((n) => ({
-      type: 2, style: 2, custom_id: `tkr:${guild.id}:${room.owner}:${room.claimer || 0}:${n}`, label: '⭐'.repeat(n),
+      type: 2, style: 2, custom_id: `tkr:${guild.id}:${room.owner}:${room.claimer || 0}:${n}:${room.slot || 1}`, label: '⭐'.repeat(n),
     })) }],
   };
 }
 
 // ---------- فتح / غلق / حذف ----------
-async function tkOpen(i, optId, reason) {
-  const guild = i.guild, cfg = tkCfg(guild.id);
+async function tkOpen(i, optId, reason, slot = 1) {
+  const guild = i.guild, cfg = tkCfg(guild.id, slot);
   const opt = cfg.options.find((o) => o.id === optId);
   const reply = (t) => i.editReply({ content: t });
   if (!cfg.enabled) return reply('⚠️ نظام التذاكر معطل حالياً.');
+    if (slot > 1 && !isPremium(guild.id)) return reply('⚠️ هذه اللوحة تتطلب اشتراك بريميوم نشط بالسيرفر.');
   if (!opt) return reply('⚠️ هذا الخيار لم يعد متاحاً.');
   const st = tkState(guild.id);
   const mine = Object.keys(st.rooms).find((cid) => st.rooms[cid].owner === i.user.id && !st.rooms[cid].closed && guild.channels.cache.has(cid));
@@ -7865,8 +7871,7 @@ async function tkOpen(i, optId, reason) {
       permissionOverwrites: ow, reason: 'OPS: ticket',
     });
     const room = {
-      owner: i.user.id, reason, roles, claimer: null, at: Date.now(), n, msg: null, closed: false, sa: false,
-      snap: { name: opt.name, message: opt.message, image: opt.image },
+owner: i.user.id, reason, roles, claimer: null, at: Date.now(), n,msg: null, closed: false, sa: false, slot,      snap: { name: opt.name, message: opt.message, image: opt.image },
     };
     st.rooms[ch.id] = room;
     dirty = true;
@@ -7940,7 +7945,7 @@ async function tkSoftClose(guild, ch, room, closer) {
   }).catch(() => {});
   // ديسكورد يحدّ تغيير اسم الروم (مرتين كل 10 دقايق)، فما نستنى
   ch.setName(`close-${String(room.n).padStart(4, '0')}`, 'OPS: ticket closed').catch(() => {});
-  const cfg = tkCfg(guild.id);
+  const cfg = tkCfg(guild.id, room.slot);
   if (cfg.ratingEnabled && cfg.autoRating && cfg.ratingChannel) {
     const u = await client.users.fetch(room.owner).catch(() => null);
     if (u) u.send(tkRatingBody(guild, room)).catch(() => {});
@@ -7949,7 +7954,7 @@ async function tkSoftClose(guild, ch, room, closer) {
 
 // حذف نهائي: يرسل السجل للوق ويحذف الروم
 async function tkDelete(guild, ch, room, closer) {
-  const cfg = tkCfg(guild.id), st = tkState(guild.id);
+  const cfg = tkCfg(guild.id, room.slot), st = tkState(guild.id);
   if (!st.rooms[ch.id]) return;
   delete st.rooms[ch.id];
   dirty = true;
@@ -7996,11 +8001,11 @@ async function onTicketInteraction(i) {
 
     // التقييم (يشتغل بالخاص وبالسيرفر)
     if (kind === 'tkr') {
-      const [, gid, owner, claimer, stars] = cid.split(':');
+      const [, gid, owner, claimer, stars, slotR] = cid.split(':');
       if (i.user.id !== owner) return void (await ephem('هذا التقييم مو إلك.'));
       const n = Math.min(5, Math.max(1, parseInt(stars, 10) || 1));
       await i.update({ content: `شكراً لتقييمك! ${'⭐'.repeat(n)}`, embeds: [], components: [] });
-      const cfg = tkCfg(gid), guild = client.guilds.cache.get(gid);
+      const cfg = tkCfg(gid, slotR), guild = client.guilds.cache.get(gid);
       const rc = cfg.ratingEnabled && guild && guild.channels.cache.get(cfg.ratingChannel);
       if (rc && typeof rc.send === 'function') {
         await rc.send({
@@ -8021,24 +8026,26 @@ async function onTicketInteraction(i) {
 
     // البانل: فتح تذكرة
     if (kind === 'tkp') {
-      const cfg = tkCfg(i.guildId);
+      const slot = tkSlot(x3);
+      const cfg = tkCfg(i.guildId, slot);
       const sel = i.isStringSelectMenu();
       const optId = sel ? i.values[0] : b;
-      if (sel) i.message.edit({ components: tkPanelBody(cfg).components }).catch(() => {}); // يرجّع القائمة فاضية
+      if (sel) i.message.edit({ components: tkPanelBody(cfg, slot).components }).catch(() => {});
+      if (slot > 1 && !isPremium(i.guildId)) return void (await ephem('⚠️ هذه اللوحة تتطلب اشتراك بريميوم نشط بالسيرفر.'));
       if (!cfg.enabled) return void (await ephem('⚠️ نظام التذاكر معطل حالياً.'));
       if (!cfg.options.some((o) => o.id === optId)) return void (await ephem('⚠️ هذا الخيار لم يعد متاحاً.'));
       if (cfg.askReason) {
         return void (await i.showModal({
-          custom_id: `tkm:o:${optId}`, title: 'فتح تذكرة',
+          custom_id: `tkm:o:${optId}:${slot}`, title: 'فتح تذكرة',
           components: [{ type: 1, components: [{ type: 4, custom_id: 'v', label: 'سبب فتح التذكرة', style: 2, required: true, min_length: 3, max_length: 500 }] }],
         }));
       }
       await i.deferReply({ flags: 64 });
-      return void (await tkOpen(i, optId, ''));
+      return void (await tkOpen(i, optId, '', slot));
     }
     if (kind === 'tkm' && a === 'o') {
       await i.deferReply({ flags: 64 });
-      return void (await tkOpen(i, b, i.fields.getTextInputValue('v').trim()));
+      return void (await tkOpen(i, b, i.fields.getTextInputValue('v').trim(), tkSlot(x3)));
     }
 
     // داخل التذكرة
@@ -8160,7 +8167,7 @@ async function onTicketInteraction(i) {
         return void (await i.editReply({ content: '✅ تم تغيير الاسم.' }));
       }
       case 'rating': {
-        const cfg = tkCfg(guild.id);
+        const cfg = tkCfg(guild.id, room.slot);
         if (!cfg.ratingEnabled || !cfg.ratingChannel) return void (await ephem('⚠️ فعّل التقييمات وحدد قناتها من الداشبورد أولاً.'));
         await ch.send({ content: `<@${room.owner}>`, ...tkRatingBody(guild, room), allowedMentions: { users: [room.owner] } });
         return void (await ephem('✅ انرسل طلب التقييم لصاحب التذكرة.'));
@@ -8356,7 +8363,7 @@ async function onTicketShortcut(msg) {
         return void (await reply('✅ تم تغيير الاسم.'));
       }
       case 'rating': {
-        const cfg = tkCfg(guild.id);
+        const cfg = tkCfg(guild.id, room.slot);
         if (room.claimer !== msg.author.id) return void (await reply('⚠️ يجب أن تكون مستلم هذه التذكرة.'));
         if (!cfg.ratingEnabled || !cfg.ratingChannel) return void (await reply('⚠️ فعّل التقييمات من الداشبورد أولاً.'));
         return void ch.send({ content: `<@${room.owner}>`, ...tkRatingBody(guild, room), allowedMentions: { users: [room.owner] } });
@@ -16331,6 +16338,8 @@ const getLists = async () => {
 
   function pageTickets(r) {
     const gid = r.gid;
+    const slot = r.slot || 1;
+    const qs = slot > 1 ? '?slot=' + slot : '';
     const box = el('div', { class: 'page' });
     const fl = flasher();
     const openSet = new Set();
@@ -16378,13 +16387,13 @@ const getLists = async () => {
     }
 
     async function load() {
-      try { d = await api(`/api/guild/${gid}/tickets`); } catch (e) { put(box, errorBox(load)); return; }
+      try { d = await api(`/api/guild/${gid}/tickets${qs}`); } catch (e) { put(box, errorBox(load)); return; }
       cfg = clone(d.cfg); base = clone(d.cfg);
       build();
     }
     async function save() {
       try {
-        await apiSend('PUT', `/api/guild/${gid}/tickets`, { cfg });
+        await apiSend('PUT', `/api/guild/${gid}/tickets${qs}`, { cfg });
         base = clone(cfg);
         fl.show('تم حفظ الإعدادات ✅');
         bar.refresh();
@@ -16395,7 +16404,7 @@ const getLists = async () => {
       if (!cfg.panel.channel) return fl.show(ERRS.no_channel, false);
       if (dirty() && !(await save())) return;
       try {
-      const j = await apiSend('POST', `/api/guild/${gid}/tickets/send`);
+      const j = await apiSend('POST', `/api/guild/${gid}/tickets/send${qs}`);
       cfg.panel.messageId = j.messageId; cfg.panel.msgChannel = cfg.panel.channel;
       base.panel.messageId = j.messageId; base.panel.msgChannel = cfg.panel.channel;
       fl.show(j.updated ? 'تم تحديث البانل ✅' : 'تم إرسال البانل للقناة ✅');
@@ -16407,6 +16416,13 @@ const getLists = async () => {
     function build() {
       const ro = !d.canManage;
       const green = (on, fn) => { const s = toggle(on, (v) => { fn(v); touch(); }, ro); s.classList.add('green'); return s; };
+            if (slot > 1 && !d.guildPremium) {
+        put(box,
+          el('p', { class: 'eyebrow' }, 'TICKET SYSTEM'),
+          el('h1', { class: 'greet' }, 'نظام التذاكر ' + slot, ' ', el('span', { class: 'tag' }, 'بريميوم')),
+          premLock(gid, 'قم بترقية السيرفر لتفعيل لوحات التذاكر الإضافية (2 و 3).'));
+        return;
+      }
       const lbl = (t) => el('label', { class: 'flabel' }, t);
       const sec = (title, sub, ic, cls, ...kids) =>
         el('section', { class: 'panelc' },
@@ -16588,7 +16604,7 @@ const getLists = async () => {
       bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
       put(box,
         el('p', { class: 'eyebrow' }, 'TICKET SYSTEM'),
-        el('h1', { class: 'greet' }, 'نظام التذاكر'),
+        el('h1', { class: 'greet' }, slot > 1 ? 'نظام التذاكر ' + slot : 'نظام التذاكر'),
         el('p', { class: 'lead' }, 'إعداد قسم الدعم الفني وفتح التذاكر وإدارتها.'),
         fl,
         ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
@@ -17095,6 +17111,8 @@ const getLists = async () => {
       ] },
       { id: 'ticketsys', label: 'التذاكر', ic: 'ticket', children: [
         { id: 'tickets', label: 'إعدادات التذاكر', href: `${base}/tickets` },
+                { id: 'tickets2', label: 'إعدادات التذاكر 2', href: `${base}/tickets2`, badge: 'بريميوم' },
+        { id: 'tickets3', label: 'إعدادات التذاكر 3', href: `${base}/tickets3`, badge: 'بريميوم' },
         { id: 'tktlog', label: 'سجل التذاكر', ic: 'doc', href: `${base}/tktlog` },
         { id: 'tktshort', label: 'اختصارات التذاكر', ic: 'bolt', href: `${base}/tktshort` },
       ] },
@@ -17171,7 +17189,7 @@ function pageHidden(r) {
       type: 'button', class: 'mitem mhead' + (inside ? ' active' : ''), 'aria-expanded': String(open),
     }, gi, el('span', {}, it.label), eyeBtn(it.id), chev);
     const sub = el('div', { class: 'msub' }, it.children.map((c) =>
-      el('a', { class: 'msubitem' + (c.ic ? ' hasic' : '') + (r.page === c.id ? ' active' : ''), href: c.href, onclick: () => document.body.classList.remove('open') }, c.ic ? icon(c.ic) : null, c.label, eyeBtn(c.id))));
+      el('a', { class: 'msubitem' + (c.ic ? ' hasic' : '') + (r.page === c.id ? ' active' : ''), href: c.href, onclick: () => document.body.classList.remove('open') }, c.ic ? icon(c.ic) : null, c.label, c.badge ? el('em', { class: 'badge' }, c.badge) : null, eyeBtn(c.id))));
     const wrap = el('div', { class: 'msubwrap' + (open ? ' open' : '') }, sub);
     head.addEventListener('click', () => {
       open = !open;
@@ -19840,6 +19858,8 @@ function pageHidden(r) {
             case 'ansi': return pageAnsi(r);
             case 'boosts': return pageBoosts(r);
       case 'tickets': return pageTickets(r);
+            case 'tickets2': return pageTickets({ ...r, slot: 2 });
+      case 'tickets3': return pageTickets({ ...r, slot: 3 });
             case 'tktlog': return pageTktLog(r);
                   case 'tktshort': return pageTktShortcuts(r);
             case 'apply': return pageApply(r, false);
