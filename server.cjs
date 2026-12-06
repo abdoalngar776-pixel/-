@@ -329,6 +329,7 @@ function startBot(withMembers = true) {
   attachGuard(client);
     attachGenProt(client);
   attachStaff(client);
+  attachAfk(client);
 
     client.once(Events.ClientReady, (c) => {
     botReady = true;
@@ -986,7 +987,7 @@ const CL_SEC = {
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
   autoline: 'الخط التلقائي', autoreact: 'التفاعل التلقائي', autotops: 'نظام التوبات', levels: 'نظام المستويات', embeds: 'إيمبد',
   vent: 'نظام الفضفضة', chsync: 'تنظيم القنوات', tempvoice: 'الروم المؤقت', tickets: 'التذاكر', tkshort: 'اختصارات التذاكر',
-  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', temprole: 'الرتب المؤقتة', sticky: 'الرسائل المثبّتة', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',
+  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', temprole: 'الرتب المؤقتة', sticky: 'الرسائل المثبّتة', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', afk: 'AFK', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',
 };
 const CL_SKIP = new Set(['upload', 'embimg', 'test', 'bg']);
 app.use('/api/guild/:id', (req, res, next) => {
@@ -3449,6 +3450,9 @@ const CMD_EMO_ITEMS = [
   ['zj_btn', 'الزاجل: زر زاجل', '🪶'],
   ['zj_open', 'الزاجل: زر فتح الرسالة', '🔎'],
   ['zj_report', 'الزاجل: زر الإبلاغ', '🚨'],
+    ['afk_on', 'AFK: دخول الغياب', '💤'],
+  ['afk_off', 'AFK: رسالة العودة', '👋'],
+  ['afk_ping', 'AFK: تنبيه المنشن', '🌙'],
 ];// يضيف تلقائياً كل إيموجي موجود بكود البوت لقائمة الإيموجيات
 {
   const norm = (s) => s.replace(/\uFE0F/g, '');
@@ -3477,7 +3481,7 @@ function applyEmo(text) {
   const cur = cmdEmojis();
   const map = new Map();
   for (const [k, , def] of CMD_EMO_ITEMS) {
-    if (['gift', 'vipgift', 'clearwarn', 'clearlog'].includes(k) || k.startsWith('inf_') || k.startsWith('tops_') || k.startsWith('ng_') || k.startsWith('zj_')) continue;
+    if (['gift', 'vipgift', 'clearwarn', 'clearlog'].includes(k) || k.startsWith('inf_') || k.startsWith('tops_') || k.startsWith('ng_') || k.startsWith('zj_') || k.startsWith('afk_')) continue;
     const bare = def.replace(/\uFE0F/g, '');
     for (const v of new Set([def, bare, bare + '\uFE0F'])) if (!map.has(v)) map.set(v, cur[k]);
   }
@@ -10779,7 +10783,160 @@ function attachStaff(client) {
   client.on(Events.InteractionCreate, (i) => { onLeaveInteraction(i).catch((e) => console.error('[leave]', e.message)); });
     client.on(Events.InteractionCreate, (i) => { onShiftsInteraction(i).catch((e) => console.error('[shifts]', e.message)); });
       client.on(Events.InteractionCreate, (i) => { onApprovalInteraction(i).catch((e) => console.error('[request]', e.message)); });
+}// ===================== AFK =====================
+const afkCfg = (gid) => {
+  const s = (db.settings[gid] || {}).afk || {};
+  const sec = parseInt(s.seconds, 10);
+  return {
+    enabled: !!s.enabled,
+    seconds: sec >= 5 && sec <= 60 ? sec : 10,
+    shortcuts: [...new Set(arr(s.shortcuts).map((w) => String(w).toLowerCase()).filter((w) => w && w !== 'afk' && !/\s/.test(w)))].slice(0, 10),
+  };
+};
+// رسالة مكونات بدون لون، كل جزء بينه فاصل
+const afkBody = (...parts) => {
+  const comps = [];
+  for (const p of parts.flat().filter(Boolean)) {
+    if (comps.length) comps.push({ type: 14, divider: true, spacing: 1 });
+    comps.push({ type: 10, content: String(p).slice(0, 3500) });
+  }
+  return { flags: 1 << 15, allowed_mentions: { parse: [] }, components: [{ type: 17, components: comps }] };
+};
+async function afkSend(chId, body, replyTo, delSec) {
+  const b = replyTo ? { ...body, message_reference: { message_id: replyTo, fail_if_not_exists: false } } : body;
+  const m = await client.rest.post(Routes.channelMessages(chId), { body: b }).catch(() => null);
+  if (m && delSec) setTimeout(() => client.rest.delete(Routes.channelMessage(chId, m.id)).catch(() => {}), delSec * 1000);
+  return m;
 }
+async function afkEnter(guild, chId, user, reason, replyTo) {
+  const store = dbk('afk', guild.id), E = cmdEmojis(), prev = store[user.id];
+  reason = String(reason || '').trim().slice(0, 100);
+  store[user.id] = { at: prev ? prev.at : Date.now(), reason, mentions: prev ? arr(prev.mentions) : [] };
+  dirty = true;
+  await afkSend(chId, afkBody(
+    `## أنت الآن في وضع AFK ${E.afk_on}`,
+    reason ? `**السبب:** ${reason}` : null,
+    `-# <t:${Math.floor(Date.now() / 1000)}:f>`), replyTo);
+}
+async function afkReturn(msg, rec, cfg) {
+  const E = cmdEmojis();
+  const lines = arr(rec.mentions).slice(-5).map((x) => `• <@${x.by}> في <#${x.ch}> — [الرسالة](${x.url})`);
+  await afkSend(msg.channelId, afkBody(
+    `## أهلاً بعودتك ${E.afk_off}`,
+    `تم إزالة وضع AFK عنك بعد غياب **${durText(Date.now() - rec.at)}**.`,
+    '**الرسائل اللي وصلتك:**\n' + (lines.length ? lines.join('\n') : 'ما حد منشنك أو رد عليك.')), msg.id, cfg.seconds);
+}
+const afkCool = new Map();
+async function onAfk(msg) {
+  if (!msg.guildId || !msg.author || msg.author.bot || msg.webhookId) return;
+  const gid = msg.guildId, cfg = afkCfg(gid);
+  if (!cfg.enabled) return;
+  const store = dbk('afk', gid), uid = msg.author.id;
+  const words = String(msg.content || '').trim().split(/\s+/);
+  const first = words[0].toLowerCase();
+
+  // كلمة AFK (أو اختصار)
+  if (first === 'afk' || cfg.shortcuts.includes(first)) {
+    const reason = words.slice(1).join(' ').trim();
+    if (reason) return void (await afkEnter(msg.guild, msg.channelId, msg.author, reason, msg.id));
+    const name = msg.member ? msg.member.displayName : msg.author.username;
+    return void (await afkSend(msg.channelId, {
+      flags: 1 << 15, allowed_mentions: { parse: [] },
+      components: [{ type: 17, components: [
+        { type: 10, content: `**${name}**، تبي تحط سبب لغيابك؟ (اختياري)` },
+        { type: 14, divider: true, spacing: 1 },
+        { type: 1, components: [
+          { type: 2, style: 1, custom_id: `afk:r:${uid}`, label: 'إضافة سبب' },
+          { type: 2, style: 2, custom_id: `afk:n:${uid}`, label: 'دخول بدون سبب' },
+        ] },
+      ] }],
+    }, msg.id, 60));
+  }
+
+  // رجع من الغياب
+  if (store[uid]) {
+    const rec = store[uid];
+    delete store[uid]; dirty = true;
+    afkReturn(msg, rec, cfg).catch(() => {});
+  }
+
+  // منشن لشخص متغيب
+  const E = cmdEmojis(), now = Date.now();
+  let n = 0;
+  for (const u of msg.mentions.users.values()) {
+    const rec = store[u.id];
+    if (!rec || u.bot || u.id === uid) continue;
+    rec.mentions = arr(rec.mentions);
+    rec.mentions.push({ by: uid, ch: msg.channelId, url: msg.url, at: now });
+    if (rec.mentions.length > 10) rec.mentions.shift();
+    dirty = true;
+    const ck = msg.channelId + ':' + u.id;
+    if (now - (afkCool.get(ck) || 0) < 5000 || ++n > 3) continue;
+    afkCool.set(ck, now);
+    const mem = msg.guild.members.cache.get(u.id);
+    afkSend(msg.channelId, afkBody(
+      `**${mem ? mem.displayName : (u.globalName || u.username)}** حالياً في وضع AFK ${E.afk_ping}`,
+      `**منذ:** <t:${Math.floor(rec.at / 1000)}:R>` + (rec.reason ? `\n**السبب:** ${rec.reason}` : '')), msg.id, cfg.seconds);
+  }
+}
+async function onAfkInteraction(i) {
+  const cid = String(i.customId || '');
+  if (!i.guildId || !/^afk:[rnm]:/.test(cid)) return;
+  const [, act, uid] = cid.split(':');
+  if (i.user.id !== uid) return void (await i.reply({ content: '⚠️ هذي الأزرار لصاحب الرسالة.', flags: 64 }));
+  if (!afkCfg(i.guildId).enabled) return void (await i.reply({ content: '⚠️ موديول AFK متوقف.', flags: 64 }));
+  if (act === 'r') {
+    return void (await i.showModal({
+      custom_id: `afk:m:${uid}`, title: 'سبب الغياب',
+      components: [{ type: 1, components: [{ type: 4, custom_id: 'r', label: 'السبب (اختياري)', style: 1, required: false, max_length: 100 }] }],
+    }));
+  }
+  const reason = act === 'm' ? String(i.fields.getTextInputValue('r') || '').trim() : '';
+  await i.deferUpdate().catch(() => {});
+  if (i.message) i.message.delete().catch(() => {});
+  await afkEnter(i.guild, i.channelId, i.user, reason, null);
+}
+function attachAfk(client) {
+  if (!client) return;
+  client.on(Events.MessageCreate, (m) => { onAfk(m).catch((e) => console.error('[afk]', e.message)); });
+  client.on(Events.InteractionCreate, (i) => { onAfkInteraction(i).catch((e) => console.error('[afk]', e.message)); });
+}
+async function afkListView(gid) {
+  const rows = Object.entries(dbr('afk', gid)).sort((a, b) => b[1].at - a[1].at).slice(0, 100);
+  return Promise.all(rows.map(async ([uid, r]) => {
+    const u = await getUser(uid);
+    return { id: uid, name: u ? u.globalName || u.username : uid, avatar: u ? u.displayAvatarURL({ size: 64, extension: 'png' }) : null, at: r.at, reason: r.reason || '', mentions: arr(r.mentions).length };
+  }));
+}
+app.get('/api/guild/:id/afk', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  res.json({ canManage: info.canManage, cfg: afkCfg(info.id), list: await afkListView(info.id) });
+}));
+app.get('/api/guild/:id/afk/list', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  res.json({ list: await afkListView(info.id) });
+}));
+app.put('/api/guild/:id/afk', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = (req.body || {}).cfg;
+  if (!b || typeof b !== 'object') return res.status(400).json({ error: 'bad_value' });
+  const sec = parseInt(b.seconds, 10);
+  if (!(sec >= 5 && sec <= 60)) return res.status(400).json({ error: 'bad_value' });
+  const sc = arr(b.shortcuts).map((w) => tkNormWord(w));
+  if (sc.some((w) => !w || [...w].length < 2)) return res.status(400).json({ error: 'bad_tkword' });
+  const uniq = [...new Set(sc)].filter((w) => w !== 'afk');
+  if (uniq.length > 10) return res.status(400).json({ error: 'limit_reached' });
+  S(info.id).afk = { enabled: b.enabled === true, seconds: sec, shortcuts: uniq };
+  dirty = true;
+  res.json({ ok: true });
+}));
+app.delete('/api/guild/:id/afk/member/:uid', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  if (!SNOW.test(req.params.uid)) return res.status(400).json({ error: 'bad_value' });
+  delete dbr('afk', info.id)[req.params.uid];
+  dirty = true;
+  res.json({ ok: true });
+}));
 setInterval(() => staffSweep().catch(() => {}), 30000);
 app.listen(PORT, () => console.log(`OPS COIN site running on http://localhost:${PORT}`));
 
@@ -16855,6 +17012,7 @@ const getLists = async () => {
       ] },
             { id: 'temprole', label: 'الرتب المؤقتة', ic: 'clock', href: `${base}/temprole`, badge: 'جديد' },
                   { id: 'sticky', label: 'الرسائل المثبّتة', ic: 'tag', href: `${base}/sticky`, badge: 'جديد' },
+                  { id: 'afk', label: 'AFK', ic: 'moon', href: `${base}/afk`, badge: 'جديد' },
       { id: 'welcome', label: 'الترحيب والمغادرة', ic: 'userplus', href: `${base}/welcome` },
       { id: 'autoroles', label: 'الرتب التلقائية', ic: 'userplus', href: `${base}/autoroles` },
       { id: 'rolepanels', label: 'الرتب القابلة للأخذ', ic: 'tag', href: `${base}/rolepanels` },
@@ -19014,6 +19172,118 @@ function pageHidden(r) {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
+  }  // =====================  AFK  =====================
+  Object.assign(ICONS, {
+    moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
+  });
+
+  function pageAfk(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    let d = null, cfg = null, base = null, bar = null, list = [];
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+    const listBox = el('div', { class: 'stack tight' });
+    const dt = (t) => new Date(t).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/afk`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg); base = clone(d.cfg); list = d.list;
+      build();
+    }
+    async function save() {
+      try {
+        await apiSend('PUT', `/api/guild/${gid}/afk`, { cfg });
+        base = clone(cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        bar.refresh();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    async function reloadList() {
+      try { list = (await api(`/api/guild/${gid}/afk/list`)).list; drawList(); } catch (_) {}
+    }
+    function drawList() {
+      const ro = !d.canManage;
+      put(listBox, list.length
+        ? list.map((x) => el('div', { class: 'lrow' },
+            x.avatar ? el('img', { src: x.avatar, alt: '', width: 40, height: 40 }) : el('span', { class: 'fb' }, '؟'),
+            el('span', { class: 'nm', style: 'white-space:normal' }, x.name,
+              el('small', { class: 'muted' }, `${x.reason || 'بدون سبب'} · منذ ${dt(x.at)} · ${NF(x.mentions)} منشن`)),
+            el('button', {
+              class: 'btn ghost small danger', type: 'button', disabled: ro, 'aria-label': 'إزالة الأفك',
+              onclick: async () => {
+                try { await apiSend('DELETE', `/api/guild/${gid}/afk/member/${x.id}`); fl.show('تمت إزالة الأفك'); reloadList(); }
+                catch (e) { fl.show(errText(e), false); }
+              },
+            }, icon('trash'))))
+        : el('div', { class: 'empty boxed' }, icon('moon'), el('p', {}, 'لا يوجد أحد في وضع AFK حالياً.')));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const sw = toggle(cfg.enabled, (v) => { cfg.enabled = v; touch(); }, ro);
+      sw.classList.add('green');
+
+      // مدة حذف الردود
+      const out = el('b', { class: 'goldc' }, cfg.seconds + ' ث');
+      const rng = el('input', { type: 'range', min: 5, max: 60, step: 1, value: cfg.seconds, disabled: ro, 'aria-label': 'مدة الحذف' });
+      rng.addEventListener('input', () => { cfg.seconds = Number(rng.value); out.textContent = cfg.seconds + ' ث'; touch(); });
+
+      // الاختصارات
+      const chips = el('div', { class: 'chips' });
+      const inp = el('input', { class: 'inp', type: 'text', maxlength: 20, placeholder: 'اكتب اختصار (مثال: غايب)...', disabled: ro, 'aria-label': 'اختصار جديد' });
+      const drawChips = () => put(chips, cfg.shortcuts.length
+        ? cfg.shortcuts.map((w, i) => el('span', { class: 'achip' }, el('b', { dir: 'auto' }, w),
+            el('button', { type: 'button', class: 'x', disabled: ro, 'aria-label': 'إزالة', onclick: () => { cfg.shortcuts.splice(i, 1); drawChips(); touch(); } }, '×')))
+        : el('small', { class: 'muted' }, 'لا توجد اختصارات مخصصة (الكلمة afk شغالة دايماً)'));
+      const addSc = () => {
+        const w = inp.value.trim().toLowerCase();
+        if (!w) return;
+        if ([...w].length < 2 || w.length > 20 || /[\s@<>]/.test(w) || w === 'afk') return fl.show(ERRS.bad_tkword, false);
+        if (cfg.shortcuts.includes(w)) { inp.value = ''; return; }
+        if (cfg.shortcuts.length >= 10) return fl.show('الحد الأقصى 10 اختصارات.', false);
+        cfg.shortcuts.push(w); inp.value = ''; drawChips(); touch();
+      };
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addSc(); } });
+      drawChips();
+
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'AFK MODULE'),
+        el('h1', { class: 'greet' }, 'AFK'),
+        el('p', { class: 'lead' }, 'إشعار تلقائي عند غياب الأعضاء'),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
+        el('section', { class: 'panelc masterc' },
+          el('div', { class: 'trow' },
+            el('div', { class: 'mrow' }, el('span', { class: 'mico' }, icon('moon')),
+              el('div', {}, el('h2', {}, 'تفعيل الموديول'), el('small', { class: 'muted' }, 'العضو يكتب afk بأي روم ويدخل وضع الغياب'))),
+            sw)),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('clock')),
+            el('div', {}, el('h2', {}, 'مدة حذف الردود التلقائية'), el('small', { class: 'muted' }, 'بعد كم ثانية تُحذف رسائل المنشن وإشعار العودة (5-60 ثانية)'))),
+          el('div', { class: 'rowbar' }, rng, out)),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('bolt')),
+            el('div', {}, el('h2', {}, 'الاختصارات'), el('small', { class: 'muted' }, 'كلمات إضافية تشتغل مثل afk (حتى 10)'))),
+          el('div', { class: 'addrow' }, inp,
+            el('button', { class: 'plus', type: 'button', disabled: ro, 'aria-label': 'إضافة', onclick: addSc }, icon('plus'))),
+          chips),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'rowbar' },
+            el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('users')),
+              el('div', {}, el('h2', {}, `المتغيبون حالياً (${list.length})`), el('small', { class: 'muted' }, 'قائمة حية بأعضاء السيرفر الذين فعّلوا وضع AFK'))),
+            el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'تحديث', onclick: reloadList }, icon('refresh'))),
+          listBox),
+        bar.node);
+      drawList(); bar.refresh();
+      setRefresh(() => reloadList());
+    }
+
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
   }
   function guildPage(r) {
     switch (r.page) {
@@ -19045,6 +19315,7 @@ function pageHidden(r) {
                         case 'staff': return pageStaff(r);
       case 'radar': return pageRadar(r);
       case 'leaves': return pageLeaves(r);
+      case 'afk': return pageAfk(r);
             case 'shifts': return pageShifts(r);
                   case 'approvals': return pageApprovals(r);
                         case 'temprole': return pageTempRole(r);
