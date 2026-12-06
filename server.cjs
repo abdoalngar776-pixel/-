@@ -9922,7 +9922,9 @@ async function onLeaveInteraction(i) {
   }
   const u = await client.users.fetch(x.uid).catch(() => null);
   if (u) u.send(ok ? `✅ تم قبول إجازتك (${x.days} يوم) في سيرفر **${i.guild.name}**.` : `❌ تم رفض طلب إجازتك في سيرفر **${i.guild.name}**.`).catch(() => {});
-  // ===================== مركز الموافقات =====================
+}
+
+// ===================== مركز الموافقات =====================
 const APV_TYPES = { role: 'ترقية / رتبة', sensitive: 'رتبة حساسة', longban: 'حظر طويل' };
 const apvStore = (gid) => dbk('approvals', gid);
 
@@ -10211,7 +10213,7 @@ for (const k of Object.keys(WK)) {
     res.json({ ok: true });
   }));
 }
-}// ---------- جدول المناوبات ----------
+// ---------- جدول المناوبات ----------
 const SHF_DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 const SHF_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const SHF_ERR = {
@@ -17863,7 +17865,10 @@ function pageHidden(r) {
     }
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
-    return box;  // ---------------- مركز الموافقات ----------------
+    return box;
+  }
+
+  // ---------------- مركز الموافقات ----------------
   Object.assign(ICONS, { inbox: '<path d="M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 13h5l1 3h6l1-3h5"/>' });
   Object.assign(ERRS, {
     wk_title: 'اكتب العنوان (حتى 120 حرف).',
@@ -18139,7 +18144,7 @@ function pageHidden(r) {
     load();
     return box;
   }
-  }  // ---------------- جدول المناوبات ----------------
+  // ---------------- جدول المناوبات ----------------
   Object.assign(ERRS, {
     shf_bad_time: 'وقت المناوبة غير صالح (HH:MM) والبداية لازم تختلف عن النهاية.',
   });
@@ -20208,10 +20213,7 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .zj-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .zj-btn { padding: 8px 14px; border-radius: 8px; background: #3a3a41; font-weight: 700; font-size: .85rem; }
 .zj-btn.red { background: #da373c; }
-.wkgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; align-items: start; }
-.wkcard { gap: 10px; }
-.chip.over { border-color: #ef4444; color: #fca5a5; }
-.rm-foot .btn { flex: 1; }
+
 `;
 
 
