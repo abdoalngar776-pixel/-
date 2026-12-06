@@ -21203,7 +21203,33 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .zj-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .zj-btn { padding: 8px 14px; border-radius: 8px; background: #3a3a41; font-weight: 700; font-size: .85rem; }
 .zj-btn.red { background: #da373c; }
-
+/* ===== فتح/إغلاق سلس لكل القوائم المنسدلة ===== */
+.cbody, .mp-list {
+  max-height: 4000px;
+  transition: max-height .45s cubic-bezier(.22,.8,.3,1), opacity .3s ease, transform .35s ease,
+    padding .35s ease, margin .35s ease, border-width .35s ease, visibility 0s;
+}
+.mp-list { max-height: 360px; }
+.cbody.hidden, .mp-list.hidden {
+  display: grid !important;
+  max-height: 0;
+  opacity: 0;
+  transform: translateY(-8px);
+  padding-top: 0; padding-bottom: 0;
+  margin-top: 0; margin-bottom: 0;
+  border-top-width: 0; border-bottom-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  visibility: hidden;
+  transition: max-height .35s ease, opacity .25s ease, transform .3s ease, padding .3s ease,
+    margin .3s ease, border-width .3s ease, visibility 0s linear .35s;
+}
+.emopop { animation: csin .3s ease both; }
+.cbody > *, .mp-opts .mp-opt { transition: opacity .3s ease; }
+@media (prefers-reduced-motion: reduce) {
+  .cbody, .mp-list, .cbody.hidden, .mp-list.hidden { transition: none; }
+  .emopop { animation: none; }
+}
 `;
 
 
