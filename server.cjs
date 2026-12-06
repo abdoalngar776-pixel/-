@@ -17124,6 +17124,7 @@ const getLists = async () => {
       { id: 'levels', label: 'نظام المستويات', ic: 'trend', href: `${base}/levels` },
       { id: 'embeds', label: 'إيمبد', ic: 'embed', href: `${base}/embeds` },
       { id: 'vent', label: 'نظام الفضفضة', ic: 'chat', href: `${base}/vent` },
+            { id: 'ansi', label: 'نصوص ديسكورد الملونة', ic: 'ansi', href: `${base}/ansi`, badge: 'جديد' },
             { id: 'boosts', label: 'البوستات', ic: 'gem', href: `${base}/boosts`, badge: 'جديد' },
       { id: 'chsync', label: 'تنظيم القنوات', ic: 'broom', href: `${base}/chsync` },
       { id: 'tempvoice', label: 'الروم المؤقت', ic: 'mic', href: `${base}/tempvoice` },
@@ -19551,6 +19552,242 @@ function pageHidden(r) {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
+  }  // =====================  نصوص ديسكورد الملونة (ANSI)  =====================
+  Object.assign(ICONS, {
+    ansi: '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h6M9 17h4"/>',
+    bold: '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>',
+    underline: '<path d="M7 4v7a5 5 0 0 0 10 0V4M5 21h14"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+    code: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/>',
+  });
+  function pageAnsi(r) {
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    const FG = [['gray', 'رمادي', 30, '#4f545c'], ['red', 'أحمر', 31, '#ef4444'], ['green', 'أخضر', 32, '#22c55e'], ['yellow', 'أصفر', 33, '#facc15'], ['blue', 'أزرق', 34, '#6366f1'], ['pink', 'وردي', 35, '#ec4899'], ['cyan', 'تركوازي', 36, '#22d3ee'], ['white', 'أبيض', 37, '#ffffff']];
+    const BG = [['dark', 'كحلي', 40, '#1f2023'], ['orange', 'برتقالي', 41, '#c2371b'], ['blue', 'أزرق', 42, '#2f4050'], ['teal', 'تركوازي', 43, '#2e5252'], ['indigo', 'بلوريل', 44, '#3d4375'], ['purple', 'بنفسجي', 45, '#6b3a82'], ['teal2', 'تركوازي', 46, '#1f5c52'], ['gray', 'رمادي', 47, '#a3a3a8']];
+
+    // وحدة نص: { t: النص, fg: كود, bg: كود, b: عريض, u: تحته خط }
+    // نمثل المحتوى كقائمة أسطر، كل سطر قائمة وحدات
+    let lines = [[]];
+    const editor = el('div', { class: 'ansi-ed', contenteditable: 'true', dir: 'auto', spellcheck: 'false', 'aria-label': 'محرر النص', 'data-ph': 'اكتب نصك هنا ثم ظلل الكلمات لاختيار الألوان والتنسيقات...' });
+    const preview = el('pre', { class: 'ansi-pv' });
+    const lenOut = el('b', {});
+    const lenBadge = el('span', { class: 'mbadge' });
+    const lenBar = el('div', { class: 'ansi-bar' }, el('i', {}));
+
+    // ---- قراءة المحرر: نحول الـ DOM لقائمة وحدات ----
+    function parseNode(n, st, out) {
+      if (n.nodeType === 3) {
+        if (n.textContent) out.push({ t: n.textContent, ...st });
+        return;
+      }
+      if (n.nodeName === 'BR') { out.push({ nl: true }); return; }
+      const s = { ...st };
+      if (n.dataset) {
+        if (n.dataset.fg) s.fg = Number(n.dataset.fg);
+        if (n.dataset.bg) s.bg = Number(n.dataset.bg);
+        if (n.dataset.b) s.b = true;
+        if (n.dataset.u) s.u = true;
+      }
+      const isBlock = n.nodeName === 'DIV' || n.nodeName === 'P';
+      if (isBlock && out.length && !out[out.length - 1].nl) out.push({ nl: true });
+      for (const c of n.childNodes) parseNode(c, s, out);
+    }
+    function readUnits() {
+      const out = [];
+      for (const c of editor.childNodes) parseNode(c, {}, out);
+      return out;
+    }
+    const codeOf = (u) => {
+      const p = [];
+      if (u.b) p.push(1);
+      if (u.u) p.push(4);
+      if (u.fg) p.push(u.fg);
+      if (u.bg) p.push(u.bg);
+      return p.length ? `\u001b[${p.join(';')}m` : '';
+    };
+    // نبني نص ANSI (كل وحدة: كود + نص + ريسيت)
+    function buildAnsi() {
+      let s = '';
+      for (const u of readUnits()) {
+        if (u.nl) { s += '\n'; continue; }
+        const c = codeOf(u);
+        s += c ? c + u.t + '\u001b[0m' : u.t;
+      }
+      return s.replace(/\u00a0/g, ' ');
+    }
+
+    function drawPreview() {
+      const units = readUnits();
+      const frag = [];
+      for (const u of units) {
+        if (u.nl) { frag.push(document.createTextNode('\n')); continue; }
+        const sp = el('span', {}, u.t.replace(/\u00a0/g, ' '));
+        const fgc = FG.find((x) => x[2] === u.fg), bgc = BG.find((x) => x[2] === u.bg);
+        if (fgc) sp.style.color = fgc[3];
+        if (bgc) sp.style.background = bgc[3];
+        if (u.b) sp.style.fontWeight = '800';
+        if (u.u) sp.style.textDecoration = 'underline';
+        frag.push(sp);
+      }
+      put(preview, frag.length ? frag : el('span', { class: 'muted' }, '// ستظهر هنا المعاينة الحية كما يراها الجميع داخل ديسكورد...'));
+      const full = '```ansi\n' + buildAnsi() + '\n```';
+      const n = full.length;
+      lenOut.textContent = String(n);
+      lenBadge.textContent = n <= 2000 ? 'متوافق مع كل الحسابات' : 'أطول من حد ديسكورد (2000)';
+      lenBadge.classList.toggle('dng', n > 2000);
+      lenBar.firstChild.style.width = Math.min(100, (n / 2000) * 100) + '%';
+      lenBar.firstChild.classList.toggle('over', n > 2000);
+    }
+    editor.addEventListener('input', drawPreview);
+    // لصق كنص عادي فقط
+    editor.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const t = (e.clipboardData || window.clipboardData).getData('text/plain');
+      document.execCommand('insertText', false, t);
+    });
+
+    // ---- تطبيق تنسيق على التحديد ----
+    function selectionRange() {
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount) return null;
+      const r0 = sel.getRangeAt(0);
+      if (r0.collapsed || !editor.contains(r0.commonAncestorContainer)) return null;
+      return r0;
+    }
+    // نلف التحديد بـ span عليه data-*، وننظف الـ spans الفاضية
+    function apply(attr, val) {
+      const r0 = selectionRange();
+      if (!r0) return fl.show('ظلل كلمة أولاً بالماوس ثم اختر اللون.', false);
+      const span = document.createElement('span');
+      span.dataset[attr] = val;
+      const frag = r0.extractContents();
+      // نشيل نفس الخاصية من العناصر الداخلية عشان الأخيرة تغلب
+      frag.querySelectorAll && frag.querySelectorAll('[data-' + attr + ']').forEach((n) => { delete n.dataset[attr]; });
+      span.appendChild(frag);
+      r0.insertNode(span);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      const nr = document.createRange();
+      nr.selectNodeContents(span);
+      sel.addRange(nr);
+      cleanup();
+      drawPreview();
+    }
+    function cleanup() {
+      editor.querySelectorAll('span').forEach((s) => {
+        if (!s.dataset.fg && !s.dataset.bg && !s.dataset.b && !s.dataset.u) {
+          while (s.firstChild) s.parentNode.insertBefore(s.firstChild, s);
+          s.remove();
+        } else if (!s.textContent && !s.querySelector('br')) s.remove();
+      });
+      editor.normalize();
+    }
+    // زر عريض / تحته خط: يشتغل toggle
+    function toggleStyle(attr) {
+      const r0 = selectionRange();
+      if (!r0) return fl.show('ظلل كلمة أولاً بالماوس.', false);
+      let allOn = true;
+      const walker = document.createTreeWalker(r0.commonAncestorContainer.nodeType === 3 ? r0.commonAncestorContainer.parentNode : r0.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+      let any = false;
+      while (walker.nextNode()) {
+        const tn = walker.currentNode;
+        if (!r0.intersectsNode(tn)) continue;
+        any = true;
+        if (!(tn.parentElement && tn.parentElement.closest('[data-' + attr + ']'))) { allOn = false; break; }
+      }
+      if (any && allOn) {
+        const span = document.createElement('span');
+        span.dataset[attr] = '';
+        const frag = r0.extractContents();
+        frag.querySelectorAll && frag.querySelectorAll('[data-' + attr + ']').forEach((n) => { delete n.dataset[attr]; });
+        // نشيل الخاصية من الأب لو التحديد داخل span له الخاصية
+        const par = r0.startContainer.parentElement && r0.startContainer.parentElement.closest('[data-' + attr + ']');
+        const holder = document.createElement('span');
+        holder.appendChild(frag);
+        r0.insertNode(holder);
+        if (par) { delete par.dataset[attr]; }
+        cleanup(); drawPreview();
+      } else apply(attr, '1');
+    }
+    // مسح كل التنسيق من التحديد (أو من كله لو ما في تحديد)
+    function clearFormat() {
+      const r0 = selectionRange();
+      if (!r0) {
+        editor.textContent = editor.textContent;
+        drawPreview();
+        return;
+      }
+      const txt = r0.toString();
+      r0.deleteContents();
+      r0.insertNode(document.createTextNode(txt));
+      cleanup(); drawPreview();
+    }
+
+    // لا نخلي الضغط على الأزرار يفقد التحديد
+    const keep = (e) => e.preventDefault();
+    const fmtBtn = (ic, label, fn, cls = '') => el('button', { class: 'btn ghost small ansi-fmt ' + cls, type: 'button', 'aria-label': label, title: label, onmousedown: keep, onclick: fn }, icon(ic));
+    const swatch = (list, attr) => el('div', { class: 'ansi-sw' }, list.map(([id, name, code, hex]) =>
+      el('button', { type: 'button', class: 'ansi-c', title: name, onmousedown: keep, onclick: () => apply(attr, String(code)) },
+        el('i', { style: 'background:' + hex }), el('span', {}, name))));
+
+    // ---- النسخ ----
+    async function copyText(text, msg) {
+      try { await navigator.clipboard.writeText(text); }
+      catch (_) {
+        const t = el('textarea', { style: 'position:fixed;opacity:0' }); t.value = text;
+        document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
+      }
+      fl.show(msg);
+    }
+    const hasText = () => readUnits().some((u) => u.nl || (u.t && u.t.trim()));
+    const copyFull = () => hasText() ? copyText('```ansi\n' + buildAnsi() + '\n```', 'تم نسخ الكود كامل ✅ الصقه بديسكورد') : fl.show('اكتب نص أولاً.', false);
+    const copyRaw = () => hasText() ? copyText(buildAnsi(), 'تم نسخ نص ANSI فقط ✅') : fl.show('اكتب نص أولاً.', false);
+
+    put(box,
+      el('p', { class: 'eyebrow' }, 'FREE TOOL · INSTANT FORMAT'),
+      el('h1', { class: 'greet' }, 'محرر نصوص ديسكورد الملونة (ANSI)'),
+      el('p', { class: 'lead' }, 'لوّن رسائل السيرفر والقوانين والإعلانات بمعاينة حية مطابقة لشات ديسكورد وانسخ الكود بضغطة زر.'),
+      fl,
+      el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('code')), el('h2', {}, 'المحرر المرئي (Visual Studio)')),
+          el('button', { class: 'btn ghost small danger', type: 'button', onclick: () => { editor.innerHTML = ''; drawPreview(); } }, icon('refresh'), 'تفريغ')),
+        el('div', { class: 'sep' }),
+        el('div', { class: 'subc' },
+          el('div', { class: 'rowbar' },
+            el('div', { class: 'btnrow' },
+              el('span', { class: 'flabel' }, 'التنسيق:'),
+              fmtBtn('bold', 'عريض', () => toggleStyle('b')),
+              fmtBtn('underline', 'تحته خط', () => toggleStyle('u')),
+              fmtBtn('trash', 'مسح التنسيق', clearFormat, 'danger')),
+            el('span', { class: 'chip' }, 'ظلّل الكلمة ثم اختر اللون')),
+          el('div', { class: 'flabel' }, 'لون النص (Foreground):'),
+          swatch(FG, 'fg'),
+          el('div', { class: 'flabel' }, 'لون الخلفية (Background):'),
+          swatch(BG, 'bg')),
+        el('div', { class: 'rowbar' },
+          el('label', { class: 'flabel' }, 'اكتب نصك هنا (يمكنك التعديل والتظليل مباشرة):'),
+          el('small', { class: 'muted' }, 'يدعم اللغة العربية والإنجليزية والإيموجي')),
+        editor),
+      el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('eye')), el('h2', {}, 'معاينة حية في شات ديسكورد')),
+          el('span', { class: 'mbadge' }, 'Discord Simulation')),
+        el('div', { class: 'sep' }),
+        el('div', { class: 'rpprev' },
+          el('div', { class: 'rpmsg' },
+            el('div', { class: 'rpname' }, 'OPS System', el('span', { class: 'rpbot' }, 'BOT')),
+            el('div', { class: 'ansi-code' },
+              el('div', { class: 'ansi-codehd' }, el('span', {}, 'ansi'), el('span', {}, 'Discord Codeblock')),
+              preview))),
+        el('div', { class: 'subc' },
+          el('div', { class: 'rowbar' }, el('span', {}, 'طول الرسالة: ', lenOut, ' / 2000 حرف'), lenBadge),
+          lenBar)),
+      el('button', { class: 'btn primary wide ansi-copy', type: 'button', onclick: copyFull }, icon('copy'), 'نسخ كود ديسكورد الكامل (```ansi)'),
+      el('button', { class: 'btn ghost wide', type: 'button', onclick: copyRaw }, icon('code'), 'نسخ نص الـ ANSI الملون فقط (بدون كود البلوك)'));
+    drawPreview();
+    return box;
   }
   function guildPage(r) {
     switch (r.page) {
@@ -19591,6 +19828,7 @@ function pageHidden(r) {
       case 'board': return pageWork(r, 'board');
       case 'zajel': return pageZajel(r);
       case 'vent': return pageVent(r);
+            case 'ansi': return pageAnsi(r);
             case 'boosts': return pageBoosts(r);
       case 'tickets': return pageTickets(r);
             case 'tktlog': return pageTktLog(r);
@@ -21494,6 +21732,33 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 }
 .emopop { animation: csin .3s ease both; }
 .cbody > *, .mp-opts .mp-opt { transition: opacity .3s ease; }
+/* ===== محرر ANSI ===== */
+.ansi-ed { min-height: 220px; padding: 16px 18px; border-radius: 16px; background: #09090c; border: 1px solid #23242c; color: #e4e6ee; font: 600 1rem ui-monospace, Consolas, "Cairo", monospace; line-height: 2; white-space: pre-wrap; outline: none; overflow-wrap: anywhere; }
+.ansi-ed:focus { border-color: #fff; }
+.ansi-ed:empty::before { content: attr(data-ph); color: #5f6370; pointer-events: none; }
+.ansi-ed span[data-fg="30"] { color: #4f545c; } .ansi-ed span[data-fg="31"] { color: #ef4444; }
+.ansi-ed span[data-fg="32"] { color: #22c55e; } .ansi-ed span[data-fg="33"] { color: #facc15; }
+.ansi-ed span[data-fg="34"] { color: #6366f1; } .ansi-ed span[data-fg="35"] { color: #ec4899; }
+.ansi-ed span[data-fg="36"] { color: #22d3ee; } .ansi-ed span[data-fg="37"] { color: #fff; }
+.ansi-ed span[data-bg="40"] { background: #1f2023; } .ansi-ed span[data-bg="41"] { background: #c2371b; }
+.ansi-ed span[data-bg="42"] { background: #2f4050; } .ansi-ed span[data-bg="43"] { background: #2e5252; }
+.ansi-ed span[data-bg="44"] { background: #3d4375; } .ansi-ed span[data-bg="45"] { background: #6b3a82; }
+.ansi-ed span[data-bg="46"] { background: #1f5c52; } .ansi-ed span[data-bg="47"] { background: #a3a3a8; }
+.ansi-ed span[data-b] { font-weight: 800; }
+.ansi-ed span[data-u] { text-decoration: underline; }
+.ansi-sw { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 10px; }
+.ansi-c { display: grid; gap: 8px; justify-items: center; padding: 12px 6px; border-radius: 14px; background: #0e0e12; border: 1px solid #1b1c23; color: #c9ccd6; font: 700 .8rem var(--font); cursor: pointer; }
+.ansi-c i { width: 26px; height: 26px; border-radius: 8px; display: block; }
+.ansi-c:hover { border-color: #fff; }
+.ansi-fmt { width: 48px; padding: 0; }
+.ansi-code { background: #2b2d31; border: 1px solid #1e1f22; border-radius: 8px; overflow: hidden; }
+.ansi-codehd { display: flex; justify-content: space-between; padding: 8px 14px; background: #232428; color: #949ba4; font: 600 .8rem ui-monospace, Consolas, monospace; }
+.ansi-pv { margin: 0; padding: 14px; color: #dbdee1; font: 500 .95rem ui-monospace, Consolas, "Cairo", monospace; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 54px; direction: ltr; text-align: start; unicode-bidi: plaintext; }
+.ansi-bar { height: 8px; border-radius: 99px; background: #17181d; overflow: hidden; }
+.ansi-bar i { display: block; height: 100%; width: 0; background: #22c55e; border-radius: 99px; transition: width .25s ease; }
+.ansi-bar i.over { background: #ef4444; }
+.ansi-copy { height: 78px; font-size: 1.1rem; }
+.ansi-copy .ico { width: 24px; height: 24px; }
 @media (prefers-reduced-motion: reduce) {
   .cbody, .mp-list, .cbody.hidden, .mp-list.hidden { transition: none; }
   .emopop { animation: none; }
