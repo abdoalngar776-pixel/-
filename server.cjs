@@ -11517,6 +11517,7 @@ async function onTicketAI(msg) {
   const room = st && st.rooms && st.rooms[msg.channelId];
   if (!room || room.closed) return;
   if (msg.author.id !== room.owner) return;
+    if (room.claimer) return;   // التكت مستلمة → الـ AI يسكت
     if (/(موقع|داشبورد|لوحة\s*التحكم|dashboard|website|رابط)/i.test(msg.content) && !/(تذكر|ticket)/i.test(msg.content)) {
     let site = '';
     try { site = new URL(REDIRECT_URI).origin; } catch (_) {}
