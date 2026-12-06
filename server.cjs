@@ -380,6 +380,8 @@ function startBot(withMembers = true) {
     client.on(Events.MessageCreate, onAutoProt);
   client.on(Events.MessageCreate, onMessage);
   client.on(Events.MessageCreate, onCommand);
+    client.on(Events.MessageCreate, onCmdReplyTrack);
+  client.on(Events.MessageDelete, onCmdMsgDelete);
     client.on(Events.MessageCreate, onEconomy);
   client.on(Events.InteractionCreate, onEcoInteraction);
     client.on(Events.InteractionCreate, onBotsInteraction);
@@ -3277,6 +3279,10 @@ function cmdCfg(gid, name) {
     allowChannels: arr(c.allowChannels), blockChannels: arr(c.blockChannels),
     aliases: arr(c.aliases),
             penalty: c.penalty, wreasons: c.wreasons,
+    delOnDel: c.delOnDel === true,
+    delAfterOn: c.delAfterOn === true,
+    delAfter: Math.min(3600, Math.max(1, parseInt(c.delAfter, 10) || 5)),
+    delCmd: c.delCmd === true,
   };
 }
 // الاختصار: كلمة وحدة بدون مسافات، بالشكل اللي كاتبه العضو (مثال: امسح)
@@ -3347,6 +3353,11 @@ app.put('/api/guild/:id/commands', auth, wrap(async (req, res) => {
       try { cur.wreasons = warnClean(b.wreasons); } catch (e) { return res.status(400).json({ error: e.code || 'bad_value' }); }
     }
       try { cur.penalty = penClean(b.penalty); } catch (e) { return res.status(400).json({ error: e.code || 'bad_value' }); }
+    }    for (const k of ['delOnDel', 'delAfterOn', 'delCmd']) if (k in b) cur[k] = b[k] === true;
+    if ('delAfter' in b) {
+      const n = parseInt(b.delAfter, 10);
+      if (!(n >= 1 && n <= 3600)) return res.status(400).json({ error: 'bad_value' });
+      cur.delAfter = n;
     }
     next[name] = cur;
   
@@ -5509,7 +5520,29 @@ async function chatPerm(msg, mod, perms, kind) {
   }[kind];
   card(msg, new EmbedBuilder().setColor(T[2]).setDescription(`**${T[0]} <#${ch.id}> ${T[1]}**`));
 }
-
+// ===== حذف ردود الأوامر تلقائياً =====
+const cmdTrack = new Map();   // معرف رسالة الأمر -> إعدادات + ردود البوت
+const delMsg = (ch, id) => client.rest.delete(Routes.channelMessage(ch, id)).catch(() => {});
+function cmdAfter(id) {   // حذف رسالة الأمر بعد ما ينتهي التنفيذ
+  const tr = cmdTrack.get(id);
+  if (!tr || !tr.cfg.delCmd) return;
+  setTimeout(() => { tr.selfDel = true; delMsg(tr.ch, id); }, 1500);
+}
+function onCmdReplyTrack(m) {   // كل رد من البوت على أمر
+  if (!client.user || !m.author || m.author.id !== client.user.id) return;
+  const rid = m.reference && m.reference.messageId;
+  const tr = rid && cmdTrack.get(rid);
+  if (!tr) return;
+  tr.replies.push(m.id);
+  if (tr.gone && tr.cfg.delOnDel) return void delMsg(m.channelId, m.id);
+  if (tr.cfg.delAfterOn) setTimeout(() => delMsg(m.channelId, m.id), tr.cfg.delAfter * 1000);
+}
+function onCmdMsgDelete(m) {   // العضو حذف رسالة الأمر
+  const tr = cmdTrack.get(m.id);
+  if (!tr || tr.selfDel) return;
+  tr.gone = true;
+  if (tr.cfg.delOnDel) for (const id of tr.replies) delMsg(tr.ch, id);
+}
 async function onCommand(msg) {
   if (!msg.guildId || !msg.author || msg.author.bot || msg.webhookId || !msg.content) return;
   const words = msg.content.trim().split(/\s+/);
@@ -5531,6 +5564,9 @@ async function onCommand(msg) {
       ? mod.roles.cache.some((r) => c.allowRoles.includes(r.id)) || mod.permissions.has(PermissionFlagsBits.Administrator)
       : !def.perm || mod.permissions.has(permOf(def.perm));
     if (!ok) return;
+  }  if (c.delOnDel || c.delAfterOn || c.delCmd) {
+    cmdTrack.set(msg.id, { ch: msg.channelId, cfg: { delOnDel: c.delOnDel, delAfterOn: c.delAfterOn, delAfter: c.delAfter, delCmd: c.delCmd }, replies: [], gone: false, selfDel: false });
+    setTimeout(() => cmdTrack.delete(msg.id), 600000);
   }
   if (['ban', 'kick', 'mute', 'vmute', 'prison', 'timeout', 'warn', 'blockpic', 'vkick'].includes(name)) {
     const args1 = words.slice(1);
@@ -5547,7 +5583,9 @@ async function onCommand(msg) {
   try {
     await HANDLERS[name](msg, mod, words.slice(1));
         cmdLimitCheck(msg, mod, name).catch(() => {});
-  } catch (e) {
+            cmdAfter(msg.id);
+  } catch (e) {  
+        cmdAfter(msg.id);
     if (e.silent) return;   // قائمة الأسباب انعرضت، مو خطأ
     if (e.usage && /الاستخدام/.test(e.message) && has(CMD_USAGE, name)) return usageCard(msg, name);
     if (!e.usage) console.error(`[cmd:${name}]`, e && e.stack ? e.stack : e);
@@ -12687,7 +12725,7 @@ loadCoin();
     const openSet = new Set();
     const clone = (c) => JSON.parse(JSON.stringify(c));
     const srt = (a) => [...a].sort();
-    const snap = (c) => JSON.stringify([c.enabled, srt(c.allowRoles), srt(c.blockRoles), srt(c.allowChannels), srt(c.blockChannels), srt(c.aliases), c.pen || null, c.wr || null]);    let d = null, base = {};
+    const snap = (c) => JSON.stringify([c.enabled, srt(c.allowRoles), srt(c.blockRoles), srt(c.allowChannels), srt(c.blockChannels), srt(c.aliases), c.pen || null, c.wr || null, c.delOnDel, c.delAfterOn, c.delAfter, c.delCmd]);    let d = null, base = {};
     let refreshBar = () => {};
     const changed = () => d.cmds.filter((c) => snap(c) !== snap(base[c.name]));
 
@@ -12736,6 +12774,24 @@ loadCoin();
       };
       draw();
       return el('div', { class: 'stack' }, tabs, pane);
+    }    function delEditor(c, ro) {
+      const sw = (on, fn) => { const s = toggle(on, (v) => { fn(v); refreshBar(); }, ro); s.classList.add('green'); return s; };
+      const secs = el('input', { class: 'inp num', type: 'number', min: 1, max: 3600, value: c.delAfter, disabled: ro, 'aria-label': 'عدد الثواني' });
+      secs.addEventListener('input', () => { const v = parseInt(secs.value, 10); if (v >= 1 && v <= 3600) { c.delAfter = v; refreshBar(); } });
+      const copy = el('button', {
+        class: 'btn ghost small', type: 'button', disabled: ro,
+        onclick: () => {
+          d.cmds.forEach((x) => { x.delOnDel = c.delOnDel; x.delAfterOn = c.delAfterOn; x.delAfter = c.delAfter; x.delCmd = c.delCmd; });
+          fl.show('انطبقت على كل أوامر هذا القسم، اضغط حفظ الإعدادات ✅');
+          build();
+        },
+      }, 'تطبيق على كل أوامر القسم');
+      return el('div', { class: 'stack tight' },
+        el('div', { class: 'bhv' }, el('b', {}, 'حذف رد البوت تلقائياً عندما يتم حذف رسالة العضو'), sw(c.delOnDel, (v) => { c.delOnDel = v; })),
+        el('div', { class: 'bhv' }, el('b', {}, 'مسح تلقائي لرسالة الرد من البوت بعد (ثواني)'),
+          el('div', { class: 'btnrow' }, secs, sw(c.delAfterOn, (v) => { c.delAfterOn = v; }))),
+        el('div', { class: 'bhv' }, el('b', {}, 'الحذف التلقائي للأمر المستدعى'), sw(c.delCmd, (v) => { c.delCmd = v; })),
+        copy);
     }
     function aliasEditor(c, ro) {
       const row = el('div', { class: 'chips' });
@@ -12825,7 +12881,10 @@ loadCoin();
           el('div', { class: 'rowbar' },
             el('div', { class: 'phd' }, icon('bolt', 'goldc'), el('h3', {}, 'الاختصارات')),
             el('small', { class: 'muted' }, 'اضغط Enter للإضافة')),
-          aliasEditor(c, ro)));
+          aliasEditor(c, ro)),
+        el('div', { class: 'csec' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox orange' }, icon('trash')), el('h3', {}, 'الحذف التلقائي')),
+          delEditor(c, ro)));
       return el('section', { class: 'ccard' },
         el('div', {
           class: 'chead', role: 'button', tabindex: '0', onclick: flip,
@@ -12842,7 +12901,7 @@ loadCoin();
       const list = changed();
       if (!list.length) return;
       const cmds = {};
-      for (const c of list) cmds[c.name] = { enabled: c.enabled, allowRoles: c.allowRoles, blockRoles: c.blockRoles, allowChannels: c.allowChannels, blockChannels: c.blockChannels, aliases: c.aliases, penalty: c.pen || undefined, wreasons: c.wr || undefined };
+      for (const c of list) cmds[c.name] = { enabled: c.enabled, allowRoles: c.allowRoles, blockRoles: c.blockRoles, allowChannels: c.allowChannels, blockChannels: c.blockChannels, aliases: c.aliases, penalty: c.pen || undefined, wreasons: c.wr || undefined, delOnDel: c.delOnDel, delAfterOn: c.delAfterOn, delAfter: c.delAfter, delCmd: c.delCmd };
       try {
         await apiSend('PUT', `/api/guild/${gid}/commands`, { cmds });
         list.forEach((c) => { base[c.name] = clone(c); });
