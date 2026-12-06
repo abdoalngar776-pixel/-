@@ -19569,7 +19569,13 @@ function pageHidden(r) {
     // وحدة نص: { t: النص, fg: كود, bg: كود, b: عريض, u: تحته خط }
     // نمثل المحتوى كقائمة أسطر، كل سطر قائمة وحدات
     let lines = [[]];
-    const editor = el('div', { class: 'ansi-ed', contenteditable: 'true', dir: 'auto', spellcheck: 'false', 'aria-label': 'محرر النص', 'data-ph': 'اكتب نصك هنا ثم ظلل الكلمات لاختيار الألوان والتنسيقات...' });
+    const editor = el('div', {
+      class: 'ansi-ed', contenteditable: 'true', dir: 'auto', spellcheck: 'false', 'aria-label': 'محرر النص',
+      'data-ph': 'اكتب نصك هنا ثم ظلل الكلمات لاختيار الألوان والتنسيقات...',
+      style: 'min-height:260px;padding:18px;border:2px dashed rgba(255,255,255,.5);border-radius:18px;background:rgba(255,255,255,.07);color:#fff;font-size:1.05rem;line-height:2;outline:none;white-space:pre-wrap;overflow-wrap:anywhere',
+    });
+    editor.addEventListener('focus', () => { editor.style.borderStyle = 'solid'; editor.style.borderColor = '#fff'; });
+    editor.addEventListener('blur', () => { editor.style.borderStyle = 'dashed'; editor.style.borderColor = 'rgba(255,255,255,.5)'; });
     const preview = el('pre', { class: 'ansi-pv' });
     const lenOut = el('b', {});
     const lenBadge = el('span', { class: 'mbadge' });
@@ -19727,9 +19733,12 @@ function pageHidden(r) {
     // لا نخلي الضغط على الأزرار يفقد التحديد
     const keep = (e) => e.preventDefault();
     const fmtBtn = (ic, label, fn, cls = '') => el('button', { class: 'btn ghost small ansi-fmt ' + cls, type: 'button', 'aria-label': label, title: label, onmousedown: keep, onclick: fn }, icon(ic));
-    const swatch = (list, attr) => el('div', { class: 'ansi-sw' }, list.map(([id, name, code, hex]) =>
-      el('button', { type: 'button', class: 'ansi-c', title: name, onmousedown: keep, onclick: () => apply(attr, String(code)) },
-        el('i', { style: 'background:' + hex }), el('span', {}, name))));
+    const lum = (h) => { const n = parseInt(h.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
+    const swatch = (list, attr) => el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:10px' }, list.map(([id, name, code, hex]) =>
+      el('button', {
+        type: 'button', title: name, onmousedown: keep, onclick: () => apply(attr, String(code)),
+        style: 'background:' + hex + ';color:' + (lum(hex) > 0.55 ? '#000' : '#fff') + ';border:2px solid rgba(255,255,255,.35);border-radius:12px;padding:14px 8px;font:800 .9rem Cairo,sans-serif;cursor:pointer',
+      }, name)));
 
     // ---- النسخ ----
     async function copyText(text, msg) {
