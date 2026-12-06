@@ -1542,7 +1542,8 @@ const zjBig = (text) => zjText('**✉️ الرسالة:**\n```\n' + String(text
   const files = [];
   const logo = zjFile(cfg.logo, 'logo');
   const banner = zjFile(cfg.banner, 'banner');
-  const title = zjText(`## الزاجل ${cmdEmojis().zj_title || ''}`);
+  const ZJ_PAD = 18;   // كبّر الرقم ليروح يمين أكتر، وصغّره إذا نزل لسطر تاني
+const title = zjText(`## ${'\u2800'.repeat(ZJ_PAD)}الزاجل ${cmdEmojis().zj_title || ''}`);
   const parts = [];
   if (logo) {
     files.push(logo);
