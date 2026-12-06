@@ -396,6 +396,7 @@ function startBot(withMembers = true) {
   client.on(Events.MessageCreate, onChannelSync);
     client.on(Events.MessageCreate, onAutoLine);
         client.on(Events.MessageCreate, onAutoReact);
+          client.on(Events.MessageCreate, onSticky);
           client.on(Events.MessageCreate, onVent);
             client.on(Events.MessageCreate, onOwnerEmbed);
             client.on(Events.MessageCreate, onKickChannel);
@@ -985,7 +986,7 @@ const CL_SEC = {
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
   autoline: 'الخط التلقائي', autoreact: 'التفاعل التلقائي', autotops: 'نظام التوبات', levels: 'نظام المستويات', embeds: 'إيمبد',
   vent: 'نظام الفضفضة', chsync: 'تنظيم القنوات', tempvoice: 'الروم المؤقت', tickets: 'التذاكر', tkshort: 'اختصارات التذاكر',
-  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', temprole: 'الرتب المؤقتة', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',
+  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', temprole: 'الرتب المؤقتة', sticky: 'الرسائل المثبّتة', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', shifts: 'جدول المناوبات', tasks: 'مهام الفريق', board: 'لوحة الفريق',
 };
 const CL_SKIP = new Set(['upload', 'embimg', 'test', 'bg']);
 app.use('/api/guild/:id', (req, res, next) => {
@@ -10276,6 +10277,135 @@ async function trSweep() {
   }
 }
 setInterval(() => trSweep().catch(() => {}), 30000);
+// ===================== الرسائل المثبتة (تنعاد تحت آخر الشات) =====================
+const SK_COLORS_OK = COLOR_RE;
+const skLimit = (gid) => (isPremium(gid) ? 25 : 5);
+function skCfg(gid) {
+  const s = (db.settings[gid] || {}).sticky || {};
+  const seen = new Set();
+  const items = [];
+  for (const x of arr(s.items)) {
+    if (!x || !/^[a-f0-9]{6,16}$/.test(String(x.id)) || seen.has(x.id)) continue;
+    seen.add(x.id);
+    const links = arr(x.links).filter((l) => l && String(l.label || '').trim() && /^https:\/\//i.test(String(l.url || '')))
+      .slice(0, 5).map((l) => ({ label: String(l.label).trim().slice(0, 80), url: String(l.url).slice(0, 500) }));
+    items.push({
+      id: x.id, enabled: x.enabled !== false,
+      channel: SNOW.test(String(x.channel || '')) ? String(x.channel) : null,
+      embed: x.embed !== false,
+      title: String(x.title || '').slice(0, 256),
+      text: String(x.text || '').slice(0, 4000),
+      color: COLOR_RE.test(String(x.color)) ? x.color : '#10b981',
+      every: Math.min(1000, Math.max(1, parseInt(x.every, 10) || 5)),
+      minSecs: Math.min(3600, Math.max(0, parseInt(x.minSecs, 10) || 15)),
+      links,
+    });
+  }
+  return { enabled: !!s.enabled, items: items.slice(0, skLimit(gid)) };
+}
+const skState = (gid) => dbk('stickyst', gid);   // id -> { msg, count, resent, last, sentAt }
+
+function skBody(it) {
+  const body = { allowed_mentions: { parse: [] } };
+  if (it.embed) {
+    const e = { color: parseInt(it.color.slice(1), 16), description: it.text || '\u200b' };
+    if (it.title) e.title = it.title;
+    body.embeds = [e];
+  } else body.content = [it.title ? `**${it.title}**` : '', it.text].filter(Boolean).join('\n').slice(0, 2000) || '\u200b';
+  if (it.links.length) body.components = [{ type: 1, components: it.links.map((l) => ({ type: 2, style: 5, label: l.label, url: l.url })) }];
+  return body;
+}
+async function skPublish(guild, it) {
+  const ch = it.channel && guild.channels.cache.get(it.channel);
+  if (!ch || typeof ch.send !== 'function') throw codeErr('bad_channel');
+  const st = skState(guild.id);
+  const s = st[it.id] || (st[it.id] = { msg: null, count: 0, resent: 0, last: 0, sentAt: 0 });
+  if (s.msg && s.ch) client.rest.delete(Routes.channelMessage(s.ch, s.msg)).catch(() => {});
+  const m = await client.rest.post(Routes.channelMessages(ch.id), { body: skBody(it) });
+  s.msg = m.id; s.ch = ch.id; s.count = 0; s.last = Date.now(); s.sentAt = Date.now(); s.resent = (s.resent || 0) + 1;
+  dirty = true;
+}
+
+app.get('/api/guild/:id/sticky', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cfg = skCfg(info.id), st = dbr('stickyst', info.id);
+  res.json({
+    canManage: info.canManage, guildPremium: isPremium(info.id), max: skLimit(info.id), channels: textChannels(info.id), cfg,
+    stats: cfg.items.filter((x) => st[x.id] && st[x.id].msg).map((x) => ({ id: x.id, channel: x.channel, resent: st[x.id].resent || 0, last: st[x.id].last || 0 })),
+  });
+}));
+
+app.put('/api/guild/:id/sticky', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = (req.body || {}).cfg;
+  if (!b || typeof b !== 'object' || !Array.isArray(b.items)) return res.status(400).json({ error: 'bad_value' });
+  if (b.items.length > skLimit(info.id)) return res.status(400).json({ error: 'limit_reached' });
+  const chans = new Set(textChannels(info.id).map((c) => c.id));
+  const used = new Set();
+  const items = [];
+  for (const x0 of b.items) {
+    const x = x0 || {};
+    const id = /^[a-f0-9]{6,16}$/.test(String(x.id || '')) ? x.id : newId();
+    const ch = x.channel ? String(x.channel) : '';
+    if (ch && !chans.has(ch)) return res.status(400).json({ error: 'bad_channel' });
+    if (ch && used.has(ch)) return res.status(400).json({ error: 'sk_dup_channel' });
+    if (ch) used.add(ch);
+    const every = parseInt(x.every, 10), minSecs = parseInt(x.minSecs, 10);
+    if (!(every >= 1 && every <= 1000) || !(minSecs >= 0 && minSecs <= 3600)) return res.status(400).json({ error: 'bad_value' });
+    if (!COLOR_RE.test(String(x.color))) return res.status(400).json({ error: 'bad_value' });
+    const text = String(x.text || ''), title = String(x.title || '');
+    if (text.length > 4000 || title.length > 256 || (!text.trim() && !title.trim())) return res.status(400).json({ error: 'sk_empty' });
+    const links = arr(x.links);
+    if (links.length > 5) return res.status(400).json({ error: 'limit_reached' });
+    for (const l of links) if (!l || !String(l.label || '').trim() || !/^https:\/\//i.test(String(l.url || '')) || safeUrl(l.url) === null) return res.status(400).json({ error: 'bad_url' });
+    items.push({ id, enabled: x.enabled !== false, channel: ch || null, embed: x.embed !== false, title, text, color: x.color, every, minSecs, links: links.map((l) => ({ label: String(l.label).trim().slice(0, 80), url: String(l.url) })) });
+  }
+  S(info.id).sticky = { enabled: b.enabled === true, items };
+  // اللي انحذف من القائمة: امسح رسالته
+  const keep = new Set(items.map((x) => x.id)), st = dbk('stickyst', info.id);
+  for (const k of Object.keys(st)) if (!keep.has(k)) { if (st[k].msg && st[k].ch) client.rest.delete(Routes.channelMessage(st[k].ch, st[k].msg)).catch(() => {}); delete st[k]; }
+  dirty = true;
+  res.json({ ok: true, cfg: skCfg(info.id) });
+}));
+
+app.post('/api/guild/:id/sticky/:iid/publish', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const it = skCfg(info.id).items.find((x) => x.id === req.params.iid);
+  if (!it) return res.status(404).json({ error: 'not_found' });
+  try { await skPublish(client.guilds.cache.get(info.id), it); }
+  catch (e) { if (e.code) return res.status(400).json({ error: e.code }); return res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
+  res.json({ ok: true });
+}));
+
+app.delete('/api/guild/:id/sticky/:iid/message', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const s = dbr('stickyst', info.id)[req.params.iid];
+  if (s && s.msg && s.ch) await client.rest.delete(Routes.channelMessage(s.ch, s.msg)).catch(() => {});
+  if (s) { s.msg = null; dirty = true; }
+  res.json({ ok: true });
+}));
+
+// كل رسالة جديدة بالروم: نعد، ولما توصل الحد (وانقضى أقل وقت) نعيد الرسالة تحت
+const skBusy = new Set();
+async function onSticky(msg) {
+  if (!msg.guildId || !msg.guild || !msg.channelId) return;
+  if (client.user && msg.author && msg.author.id === client.user.id) return;
+  const c = skCfg(msg.guildId);
+  if (!c.enabled) return;
+  const it = c.items.find((x) => x.enabled && x.channel === msg.channelId);
+  if (!it) return;
+  const st = skState(msg.guildId);
+  const s = st[it.id] || (st[it.id] = { msg: null, count: 0, resent: 0, last: 0, sentAt: 0 });
+  if (!s.msg) return;   // ما اننشرت لسا: لازم "نشر الحين" أول مرة
+  s.count = (s.count || 0) + 1; dirty = true;
+  if (s.count < it.every || Date.now() - (s.last || 0) < it.minSecs * 1000) return;
+  const key = msg.guildId + ':' + it.id;
+  if (skBusy.has(key)) return;
+  skBusy.add(key);
+  try { await skPublish(msg.guild, it); }
+  catch (e) { console.error('[sticky]', e.message); }
+  finally { skBusy.delete(key); }
+}
 // ===================== مهام الفريق + لوحة الفريق =====================
 const WK_PRI = ['low', 'normal', 'high', 'urgent'];
 const WK = { tasks: { store: 'teamtasks', cols: ['todo', 'doing', 'done'] }, board: { store: 'teamboard', cols: ['active', 'archive'] } };
@@ -16724,6 +16854,7 @@ const getLists = async () => {
         { id: 'board', label: 'لوحة الفريق', ic: 'chat', href: `${base}/board` },
       ] },
             { id: 'temprole', label: 'الرتب المؤقتة', ic: 'clock', href: `${base}/temprole`, badge: 'جديد' },
+                  { id: 'sticky', label: 'الرسائل المثبّتة', ic: 'tag', href: `${base}/sticky`, badge: 'جديد' },
       { id: 'welcome', label: 'الترحيب والمغادرة', ic: 'userplus', href: `${base}/welcome` },
       { id: 'autoroles', label: 'الرتب التلقائية', ic: 'userplus', href: `${base}/autoroles` },
       { id: 'rolepanels', label: 'الرتب القابلة للأخذ', ic: 'tag', href: `${base}/rolepanels` },
@@ -18114,6 +18245,158 @@ function pageHidden(r) {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
+  }  // ---------------- الرسائل المثبتة ----------------
+  function pageSticky(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    const PAL = ['#f1c40f', '#9b59b6', '#e74c3c', '#3498db', '#2ecc71', '#10b981'];
+    let d = null, cfg = null, base = null, bar = null, stats = [];
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+    const statBox = el('div', {}), listBox = el('div', { class: 'stack' });
+    const dt = (t) => new Date(t).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/sticky`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg); base = clone(d.cfg); stats = d.stats;
+      build();
+    }
+    async function reloadStats() {
+      try { const j = await api(`/api/guild/${gid}/sticky`); stats = j.stats; drawStats(); }
+      catch (e) { fl.show(errText(e), false); }
+    }
+    async function save() {
+      if (cfg.items.some((x) => !x.title.trim() && !x.text.trim())) return fl.show(ERRS.sk_empty, false);
+      try {
+        const j = await apiSend('PUT', `/api/guild/${gid}/sticky`, { cfg });
+        cfg = clone(j.cfg); base = clone(j.cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        build();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    const chName = (id) => (d.channels.find((c) => c.id === id) || { name: '؟' }).name;
+    function drawStats() {
+      put(statBox, el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' }, el('div', { class: 'phd' }, el('h2', {}, '📊 حالة الرسائل')),
+          el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'تحديث', onclick: reloadStats }, icon('refresh'))),
+        el('p', { class: 'muted' }, 'كم مرة انعادت كل رسالة ومتى آخر مرة'),
+        stats.length
+          ? stats.map((x) => el('div', { class: 'lrow' },
+              el('span', { class: 'nm' }, '# ' + chName(x.channel), el('small', { class: 'muted' }, `انعادت ${NF(x.resent)} مرة · آخر مرة ${dt(x.last)}`))))
+          : el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, '📌'), el('p', {}, 'ما فيه رسائل منشورة للحين.'))));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const sw = toggle(cfg.enabled, (v) => { cfg.enabled = v; touch(); }, ro); sw.classList.add('green');
+
+      function card(x, i) {
+        const green = (on, fn) => { const s = toggle(on, (v) => { fn(v); touch(); }, ro); s.classList.add('green'); return s; };
+        const head = el('b', {}, x.channel ? '# ' + chName(x.channel) : 'اختر روم');
+        const chSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'الروم' }, el('option', { value: '' }, '— بدون —'),
+          d.channels.map((c) => el('option', { value: c.id, selected: c.id === x.channel }, '# ' + c.name)));
+        chSel.addEventListener('change', () => { x.channel = chSel.value || null; head.textContent = x.channel ? '# ' + chName(x.channel) : 'اختر روم'; touch(); drawPrev(); });
+        const title = el('input', { class: 'inp', type: 'text', maxlength: 256, disabled: ro, 'aria-label': 'العنوان' });
+        title.value = x.title;
+        title.addEventListener('input', () => { x.title = title.value; touch(); drawPrev(); });
+        const text = el('textarea', { class: 'inp ta', rows: 4, maxlength: 4000, placeholder: 'اقرأ القوانين قبل ما تكتب 🧡', disabled: ro, 'aria-label': 'النص' });
+        text.value = x.text;
+        text.addEventListener('input', () => { x.text = text.value; touch(); drawPrev(); });
+        const col = el('input', { class: 'inp', type: 'text', maxlength: 7, dir: 'ltr', disabled: ro, 'aria-label': 'اللون' });
+        col.value = x.color;
+        const colPick = el('input', { type: 'color', class: 'colorin big', value: x.color, disabled: ro, 'aria-label': 'اختيار اللون' });
+        const setCol = (v) => { x.color = v; col.value = v; colPick.value = v; touch(); drawPrev(); };
+        col.addEventListener('input', () => { if (/^#[0-9a-f]{6}$/i.test(col.value)) setCol(col.value.toLowerCase()); });
+        colPick.addEventListener('input', () => setCol(colPick.value));
+        const every = el('input', { class: 'inp', type: 'number', min: 1, max: 1000, value: x.every, disabled: ro, 'aria-label': 'كل كم رسالة' });
+        every.addEventListener('input', () => { const v = parseInt(every.value, 10); if (v >= 1 && v <= 1000) { x.every = v; touch(); } });
+        const mins = el('input', { class: 'inp', type: 'number', min: 0, max: 3600, value: x.minSecs, disabled: ro, 'aria-label': 'أقل وقت' });
+        mins.addEventListener('input', () => { const v = parseInt(mins.value, 10); if (v >= 0 && v <= 3600) { x.minSecs = v; touch(); } });
+
+        const linksBox = el('div', { class: 'stack tight' });
+        const drawLinks = () => put(linksBox,
+          x.links.length ? x.links.map((l, k) => {
+            const lb = el('input', { class: 'inp', type: 'text', maxlength: 80, placeholder: 'نص الزر', disabled: ro, 'aria-label': 'نص الزر' });
+            lb.value = l.label; lb.addEventListener('input', () => { l.label = lb.value; touch(); drawPrev(); });
+            const ur = el('input', { class: 'inp', type: 'url', dir: 'ltr', placeholder: 'https://...', disabled: ro, 'aria-label': 'الرابط' });
+            ur.value = l.url; ur.addEventListener('input', () => { l.url = ur.value; touch(); });
+            return el('div', { class: 'subrow' }, lb, ur,
+              el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, 'aria-label': 'حذف', onclick: () => { x.links.splice(k, 1); drawLinks(); drawPrev(); touch(); } }, icon('trash')));
+          }) : el('div', { class: 'empty boxed' }, icon('link'), el('p', {}, 'القائمة فاضية. أضف أول عنصر 👇')),
+          el('button', { class: 'addbox', type: 'button', disabled: ro || x.links.length >= 5, onclick: () => { x.links.push({ label: '', url: '' }); drawLinks(); touch(); } }, '+ زر رابط'));
+
+        const prev = el('div', { class: 'rpprev' });
+        function drawPrev() {
+          put(prev, el('div', { class: 'rpmsg' },
+            el('div', { class: 'rpname' }, 'البوت', el('span', { class: 'rpbot' }, 'APP')),
+            x.embed
+              ? el('div', { class: 'rpemb', style: 'border-inline-start-color:' + x.color }, x.title ? el('b', {}, x.title) : null, x.text ? el('p', {}, x.text) : null, el('small', {}, '📌 رسالة مثبتة'))
+              : el('div', {}, [x.title ? '**' + x.title + '**' : '', x.text].filter(Boolean).join('\n')),
+            x.links.length ? el('div', { class: 'rpbtns' }, x.links.map((l) => el('span', { class: 'rpbtn s-secondary' }, '🔗 ' + (l.label || '...')))) : null));
+        }
+        drawLinks(); drawPrev();
+
+        const publish = el('button', { class: 'btn primary wide', type: 'button', disabled: ro, onclick: async () => {
+          if (dirty()) return fl.show('احفظ الإعدادات أولاً.', false);
+          if (!x.channel) return fl.show('اختر الروم أولاً.', false);
+          publish.disabled = true;
+          try { await apiSend('POST', `/api/guild/${gid}/sticky/${x.id}/publish`); fl.show('تم نشر الرسالة ✅'); reloadStats(); }
+          catch (e) { fl.show(errText(e), false); }
+          publish.disabled = ro;
+        } }, 'نشر الحين');
+        const unpub = el('button', { class: 'btn ghost wide danger', type: 'button', disabled: ro, onclick: async () => {
+          try { await apiSend('DELETE', `/api/guild/${gid}/sticky/${x.id}/message`); fl.show('تم حذف الرسالة المنشورة 🗑️'); reloadStats(); }
+          catch (e) { fl.show(errText(e), false); }
+        } }, icon('trash'), 'حذف الرسالة المنشورة');
+        const lbl = (t) => el('label', { class: 'flabel' }, t);
+
+        return el('section', { class: 'rwcard' },
+          el('div', { class: 'rowbar' }, el('div', { class: 'mrow' }, el('span', { class: 'dot on' }), head),
+            el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, onclick: () => { if (!confirm('حذف هذه الرسالة المثبتة؟')) return; cfg.items.splice(i, 1); build(); touch(); } }, 'حذف')),
+          el('div', { class: 'bhv' }, el('b', {}, 'مفعّلة'), green(x.enabled, (v) => { x.enabled = v; })),
+          lbl('الروم'), chSel,
+          el('div', { class: 'bhv' }, el('b', {}, 'بشكل إمبد'), green(x.embed, (v) => { x.embed = v; drawPrev(); })),
+          lbl('العنوان'), title,
+          lbl('النص'), text,
+          lbl('اللون'),
+          el('div', { class: 'subrow' }, colPick, col, el('div', { class: 'swatches' }, PAL.map((c) =>
+            el('button', { type: 'button', class: 'swatch', style: 'background:' + c, disabled: ro, 'aria-label': c, onclick: () => setCol(c) })))),
+          lbl('كل كم رسالة'), every,
+          lbl('أقل وقت بين كل إعادة'), el('div', { class: 'actrow2' }, mins, el('span', { class: 'chip' }, 'ثانية')),
+          lbl('🔗 أزرار روابط (حتى 5)'), linksBox,
+          lbl('🪄 المعاينة'), prev,
+          publish, unpub);
+      }
+
+      const list = el('div', { class: 'stack' });
+      const addBtn = el('button', { class: 'addbox', type: 'button', disabled: ro || cfg.items.length >= d.max, onclick: () => {
+        cfg.items.push({ id: rndId(), enabled: true, channel: null, embed: true, title: '📌 تنبيه', text: '', color: '#10b981', every: 5, minSecs: 15, links: [] });
+        build(); touch();
+      } }, '+ رسالة مثبّتة');
+      put(list, cfg.items.length ? cfg.items.map(card) : el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, '📪'), el('p', {}, 'القائمة فاضية. أضف أول عنصر 👇')));
+
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'الأنظمة ‹ التفاعل والمكافآت'),
+        el('h1', { class: 'greet' }, 'الرسائل المثبّتة'),
+        el('p', { class: 'lead' }, 'رسالة تنعاد تحت آخر الشات دايم'),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
+        el('section', { class: 'panelc' },
+          el('div', { class: 'trow' },
+            el('div', {}, el('h2', {}, '📌 الرسائل المثبّتة'),
+              el('small', { class: 'muted' }, 'رسالة تنعاد ترسل تحت آخر الشات كل كم رسالة، عشان تكون دايم ظاهرة (قوانين، رابط، تنبيه). روم واحد = رسالة وحدة. ما تُعاد لو كانت آخر رسالة في الروم.')), sw)),
+        statBox,
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('h2', {}, '📋 الرسائل'), d.guildPremium ? null : el('span', { class: 'pbadge' }, `الحد المجاني: ${d.max}`)),
+          list, addBtn),
+        bar.node);
+      drawStats(); bar.refresh();
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
   }
   // ---------------- الرتب المؤقتة ----------------
   function pageTempRole(r) {
@@ -18250,6 +18533,8 @@ function pageHidden(r) {
   // ---------------- مركز الموافقات ----------------
   Object.assign(ICONS, { inbox: '<path d="M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 13h5l1 3h6l1-3h5"/>' });
     Object.assign(ERRS, {
+          sk_dup_channel: 'نفس الروم مستخدم برسالة مثبتة ثانية (روم واحد = رسالة وحدة).',
+    sk_empty: 'اكتب عنوان أو نص للرسالة.',
     tr_off: 'نظام الرتب المؤقتة غير مفعّل.',
     tr_bad_time: 'المدة غير صحيحة (مثال: 30m أو 2h أو 7d أو 1d12h، من دقيقة إلى سنة).',
     tr_not_allowed: 'هذي الرتبة مش ضمن الرتب المسموحة.',
@@ -18763,6 +19048,7 @@ function pageHidden(r) {
             case 'shifts': return pageShifts(r);
                   case 'approvals': return pageApprovals(r);
                         case 'temprole': return pageTempRole(r);
+                              case 'sticky': return pageSticky(r);
       case 'tasks': return pageWork(r, 'tasks');
       case 'board': return pageWork(r, 'board');
       case 'zajel': return pageZajel(r);
