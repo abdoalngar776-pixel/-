@@ -7759,8 +7759,8 @@ function tkEmojis(gid) {
   }
   return o;
 }
-const tkControls = (room, gid) => {
-  const E = tkEmojis(gid);
+const tkControls = (room, gid, plain) => {
+  const E = plain ? {} : tkEmojis(gid);
   const em = (k) => (E[k] ? { emoji: tkEmoji(E[k]) } : {});
   return [
     { type: 1, components: [
@@ -7878,16 +7878,24 @@ async function tkOpen(i, optId, reason, slot = 1) {
     };
     st.rooms[ch.id] = room;
     dirty = true;
-    let m = null;
-    try {
-      m = await tkPost(ch.id, tkTicketBody(room, i.user, true, guild.id), room.snap.image);
-    } catch (e) {
-      console.error('[ticket] send failed:', JSON.stringify(e.rawError || e.message));
+        let m = null;
+    // 1) الإيمبد الكامل بإيموجياته  2) نفس الإيمبد بدون إيموجيات  3) نص عادي + أزرار بدون إيموجي
+    for (const plain of [false, true]) {
+      try {
+        const body = tkTicketBody(room, i.user, true, guild.id);
+        if (plain) body.components = tkControls(room, guild.id, true);
+        m = await tkPost(ch.id, body, room.snap.image);
+        break;
+      } catch (e) {
+        console.error(`[ticket] send failed (plain=${plain}):`, JSON.stringify(e.rawError || e.message));
+      }
+    }
+    if (!m) {
       m = await client.rest.post(Routes.channelMessages(ch.id), { body: {
         content: `<@${i.user.id}> ${roles.map((r) => `<@&${r}>`).join(' ')}\n**${opt.name}**\n${opt.message || ''}`.slice(0, 2000),
         allowed_mentions: { users: [i.user.id], roles },
-        components: tkControls(room, guild.id),
-      } }).catch((e2) => { console.error('[ticket] fallback failed:', JSON.stringify(e2.rawError || e2.message)); return null; });
+        components: tkControls(room, guild.id, true),
+      } }).catch((e2) => { console.error('[ticket] last resort failed:', JSON.stringify(e2.rawError || e2.message)); return null; });
     }
     if (m) room.msg = m.id;
     await reply(`✅ تم فتح تذكرتك: <#${ch.id}>`);
@@ -8083,7 +8091,8 @@ async function onTicketInteraction(i) {
     let act;
     if (kind === 'tk') {
       act = i.isStringSelectMenu() ? i.values[0] : a;
-      if (i.isStringSelectMenu() && act !== 'restart') i.message.edit({ components: tkControls(room, i.guildId) }).catch(() => {});
+      if (i.isStringSelectMenu() && act !== 'restart') i.message.edit({ components: tkControls(room, i.guildId) })
+  .catch(() => i.message.edit({ components: tkControls(room, i.guildId, true) }).catch(() => {}));
     } else if (kind === 'tku') act = 'u:' + a;
     else if (kind === 'tkm') act = 'm:' + a;
     else return;
