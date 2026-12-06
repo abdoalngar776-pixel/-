@@ -328,6 +328,7 @@ function startBot(withMembers = true) {
   attachLogs(client);
   attachGuard(client);
     attachGenProt(client);
+  attachStaff(client);
 
     client.once(Events.ClientReady, (c) => {
     botReady = true;
@@ -982,7 +983,7 @@ const CL_SEC = {
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
   autoline: 'الخط التلقائي', autoreact: 'التفاعل التلقائي', autotops: 'نظام التوبات', levels: 'نظام المستويات', embeds: 'إيمبد',
   vent: 'نظام الفضفضة', chsync: 'تنظيم القنوات', tempvoice: 'الروم المؤقت', tickets: 'التذاكر', tkshort: 'اختصارات التذاكر',
-  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب',
+  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات',
 };
 const CL_SKIP = new Set(['upload', 'embimg', 'test', 'bg']);
 app.use('/api/guild/:id', (req, res, next) => {
@@ -1713,89 +1714,7 @@ async function onZajelInteraction(i) {
       return await say('وصل بلاغك للإدارة ✅');
     }
   } catch (e) { console.error('[zajel]', e.message); }
-}// ===================== إدارة الطاقم =====================
-const stfRoles = (gid) => arr(((db.settings[gid] || {}).staff || {}).roles).map(String).filter((x) => SNOW.test(x));
-const stfWeek = (gid, uid) => {
-  const m = ((db.guilds[gid] || {}).members || {})[uid];
-  let msgs = 0, voice = 0;
-  for (const k of daysBack(7)) { const d = m && m.days[k]; if (d) { msgs += d[0]; voice += d[1]; } }
-  return { msgs, voice };
-};
-
-app.get('/api/guild/:id/staff', auth, wrap(async (req, res) => {
-  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
-  const cg = client.guilds.cache.get(info.id);
-  await cg.members.fetch().catch(() => {});
-  const roles = stfRoles(info.id).map((id) => cg.roles.cache.get(id)).filter(Boolean).sort((a, b) => b.position - a.position);
-  res.json({
-    botName: client.user.tag,
-    allRoles: roleList(info.id),
-    roles: roles.map((r) => r.id),
-    groups: roles.map((r) => ({
-      name: r.name, color: r.hexColor,
-      members: [...r.members.values()].filter((m) => !m.user.bot).map((m) => ({ id: m.id, name: m.displayName })),
-    })),
-  });
-}));
-
-app.put('/api/guild/:id/staff', auth, wrap(async (req, res) => {
-  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
-  const valid = new Set(roleList(info.id).map((r) => r.id));
-  const roles = [...new Set(arr((req.body || {}).roles).map(String))];
-  if (roles.length > 25 || !roles.every((r) => valid.has(r))) return res.status(400).json({ error: 'bad_value' });
-  S(info.id).staff = { roles };
-  dirty = true;
-  res.json({ ok: true });
-}));
-
-async function stfTarget(info, req, res) {
-  const cg = client.guilds.cache.get(info.id);
-  const uid = String(req.params.uid);
-  const m = SNOW.test(uid) && await cg.members.fetch(uid).catch(() => null);
-  const ids = stfRoles(info.id);
-  if (!m || !ids.some((r) => m.roles.cache.has(r))) { res.status(404).json({ error: 'not_found' }); return null; }
-  return { cg, m, ids };
 }
-
-app.get('/api/guild/:id/staff/:uid', auth, wrap(async (req, res) => {
-  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
-  const t = await stfTarget(info, req, res); if (!t) return;
-  const actions = [];
-  for (const [uid, list] of Object.entries(infOf(info.id))) {
-    for (const x of list) if (x.by === t.m.id) actions.push({ type: INF_LABEL[x.type] || x.type, uid, reason: x.reason, at: x.at });
-  }
-  actions.sort((a, b) => b.at - a.at);
-  res.json({ week: stfWeek(info.id, t.m.id), actions: actions.slice(0, 30), notes: dbr('stfnotes', info.id)[t.m.id] || [] });
-}));
-
-app.post('/api/guild/:id/staff/:uid/note', auth, wrap(async (req, res) => {
-  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
-  const t = await stfTarget(info, req, res); if (!t) return;
-  const text = String((req.body || {}).text || '').trim();
-  if (!text || text.length > 500) return res.status(400).json({ error: 'bad_value' });
-  const all = dbk('stfnotes', info.id);
-  const list = all[t.m.id] || (all[t.m.id] = []);
-  list.unshift({ text, by: req.session.user.username, at: Date.now() });
-  list.splice(100);
-  dirty = true;
-  res.json({ ok: true });
-}));
-
-app.post('/api/guild/:id/staff/:uid/strip', auth, wrap(async (req, res) => {
-  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
-  const t = await stfTarget(info, req, res); if (!t) return;
-  const roles = t.ids.map((id) => t.m.roles.cache.get(id)).filter(Boolean);
-  if (!info.owner) {
-    const me = await t.cg.members.fetch(req.session.user.id).catch(() => null);
-    if (!me || t.m.id === t.cg.ownerId || t.m.roles.highest.comparePositionTo(me.roles.highest) >= 0) {
-      return res.status(403).json({ error: 'stf_above_you' });
-    }
-  }
-  if (!roles.every((r) => r.editable)) return res.status(400).json({ error: 'rd_not_editable' });
-  try { await t.m.roles.remove(roles, 'OPS: سحب من الطاقم بواسطة ' + req.session.user.username); }
-  catch (e) { return res.status(400).json({ error: 'discord_error', detail: discordMsg(e) }); }
-  res.json({ ok: true });
-}));
 function textChannels(gid) {
   const cg = client.guilds.cache.get(gid);
   if (!cg) return [];
@@ -9580,7 +9499,452 @@ app.put('/api/sections/hidden', auth, (req, res) => {
   db.hiddenSections = [...set];
   dirty = true;
   res.json({ ok: true });
-});
+});// ===================== إدارة الطاقم (رادار / الطاقم / الإجازات) =====================
+const RIY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+const RDR_W = { unclaimed: 10, objections: 8, overdue: 6, health: 5 };
+const LEA_MSG = {
+  lea_off: 'نظام الإجازات غير مفعّل.',
+  lea_no_channel: 'روم مراجعة الإجازات غير محدد.',
+  lea_not_staff: 'هذا الأمر لأعضاء الطاقم فقط.',
+  lea_busy: 'عندك طلب إجازة معلّق أو إجازة جارية.',
+  lea_bad_days: 'عدد الأيام غير صحيح أو أكبر من الحد المسموح.',
+  lea_type: 'اختر نوع الإجازة.',
+  lea_balance: 'رصيد هذا النوع ما يكفي.',
+  lea_reason: 'اكتب السبب.',
+  lea_send: 'تعذر إرسال الطلب لروم المراجعة.',
+};
+
+function stfCfg(gid) {
+  const s = (db.settings[gid] || {}).staff || {};
+  const ids = (v, n) => [...new Set(arr(v).map(String).filter((x) => SNOW.test(x)))].slice(0, n);
+  return { roles: ids(s.roles, 25), excluded: ids(s.excluded, 500) };
+}
+function stfRoleSet(gid) {
+  const t = tkCfg(gid);
+  return new Set([...stfCfg(gid).roles, ...arr(t.supportRoles), ...[].concat(...arr(t.options).map((o) => arr(o.roles)))]);
+}
+const stfIs = (gid, m) => !!m && !m.user.bot && !stfCfg(gid).excluded.includes(m.id) && m.roles.cache.some((r) => stfRoleSet(gid).has(r.id));
+const stfName = (m) => m.displayName || m.user.username;
+async function stfMembers(guild, all) {
+  await guild.members.fetch().catch(() => {});
+  const set = stfRoleSet(guild.id), ex = stfCfg(guild.id).excluded;
+  return [...guild.members.cache.values()].filter((m) => !m.user.bot && (all || !ex.includes(m.id)) && m.roles.cache.some((r) => set.has(r.id)));
+}
+
+function radarCfg(gid) {
+  const s = (db.settings[gid] || {}).radar || {};
+  const w = s.weights || {};
+  const weights = {};
+  for (const k of Object.keys(RDR_W)) { const n = parseInt(w[k], 10); weights[k] = n >= 0 && n <= 100 ? n : RDR_W[k]; }
+  const h = parseInt(s.digestHour, 10);
+  return {
+    digestChannel: SNOW.test(String(s.digestChannel || '')) ? String(s.digestChannel) : null,
+    digestHour: h >= 0 && h <= 23 ? h : 9,
+    weights,
+  };
+}
+function leaCfg(gid) {
+  const s = (db.settings[gid] || {}).leaves || {};
+  const id = (v) => (SNOW.test(String(v || '')) ? String(v) : null);
+  return {
+    enabled: !!s.enabled, channel: id(s.channel), role: id(s.role), reassignTo: id(s.reassignTo),
+    maxDays: Math.min(365, Math.max(1, parseInt(s.maxDays, 10) || 30)),
+    types: arr(s.types).filter((t) => t && /^[a-f0-9]{6,16}$/.test(String(t.id)) && String(t.name || '').trim()).slice(0, 20)
+      .map((t) => ({ id: String(t.id), name: String(t.name).trim().slice(0, 40), days: Math.min(365, Math.max(1, parseInt(t.days, 10) || 15)) })),
+  };
+}
+const leaUsed = (gid, uid, typeId) => {
+  const y = new Date().getFullYear();
+  let n = 0;
+  for (const x of Object.values((db.leaves && db.leaves[gid]) || {})) {
+    if (x.uid === uid && x.type === typeId && ['approved', 'ended'].includes(x.status) && new Date(x.at).getFullYear() === y) n += x.days;
+  }
+  return n;
+};
+
+// ---------- الرادار ----------
+function radarItems(guild) {
+  const gid = guild.id, W = radarCfg(gid).weights, now = Date.now(), out = [];
+  const ign = (db.radarign && db.radarign[gid]) || {};
+  const nameOf = (uid) => { const m = guild.members.cache.get(uid); return m ? stfName(m) : 'عضو'; };
+  const ago = (t) => { const m = Math.max(1, Math.floor((now - t) / 6e4)); return m < 60 ? `${m} دقيقة` : m < 1440 ? `${Math.floor(m / 60)} ساعة` : `${Math.floor(m / 1440)} يوم`; };
+  const rooms = ((db.tickets && db.tickets[gid]) || {}).rooms || {};
+  for (const [cid, r] of Object.entries(rooms)) {
+    const ch = guild.channels.cache.get(cid);
+    if (!ch || r.closed) continue;
+    const age = now - (r.at || now);
+    const url = `https://discord.com/channels/${gid}/${cid}`;
+    if (!r.claimer) {
+      out.push({ id: 'tk:' + cid, kind: 'tk', w: W.unclaimed + Math.min(5, Math.floor(age / 216e5)), at: r.at || now, url, title: `تذكرة غير مستلمة #${ch.name}`, desc: `مفتوحة من ${ago(r.at || now)} · صاحبها ${nameOf(r.owner)}` });
+    } else if (age > 864e5) {
+      out.push({ id: 'od:' + cid, kind: 'od', w: W.overdue + Math.min(5, Math.floor(age / 864e5)), at: r.at || now, url, title: `تذكرة متأخرة #${ch.name}`, desc: `مستلمة من ${nameOf(r.claimer)} ومفتوحة من ${ago(r.at || now)}` });
+    }
+  }
+  for (const x of Object.values((db.leaves && db.leaves[gid]) || {})) {
+    if (x.status === 'pending') out.push({ id: 'lv:' + x.id, kind: 'lv', w: W.objections, at: x.at, url: x.msgUrl, title: 'طلب إجازة بانتظار القرار', desc: `${nameOf(x.uid)} · ${x.days} يوم · ${x.typeName}` });
+  }
+  for (const [k, x] of Object.entries((db.applysubs && db.applysubs[gid]) || {})) {
+    if (!x.done) out.push({ id: 'ap:' + k, kind: 'ap', w: W.objections, at: x.at, title: 'طلب تقديم بانتظار المراجعة', desc: nameOf(x.user) });
+  }
+  const me = guild.members.me;
+  const hl = (k, t, d) => out.push({ id: 'hl:' + k, kind: 'hl', w: W.health, at: 0, title: t, desc: d });
+  if (!smartCfg(gid).enabled) hl('smart', 'الحماية الذكية متوقفة', 'فعّلها من قسم الحماية الذكية.');
+  if (me && !me.permissions.has(PermissionFlagsBits.ViewAuditLog)) hl('audit', 'البوت بدون صلاحية سجل التدقيق', 'الحماية واللوق يحتاجون View Audit Log.');
+  if (!stfCfg(gid).roles.length) hl('staff', 'لم تُحدد رتب الطاقم', 'حددها من صفحة الطاقم.');
+  return out.filter((x) => x.w > 0 && !(ign[x.id] > now))
+    .sort((a, b) => b.w - a.w || (a.at || now) - (b.at || now)).slice(0, 30);
+}
+async function radarDigest(guild) {
+  const rc = radarCfg(guild.id);
+  const ch = rc.digestChannel && guild.channels.cache.get(rc.digestChannel);
+  if (!ch || typeof ch.send !== 'function') return;
+  const items = radarItems(guild).slice(0, 10);
+  const e = new EmbedBuilder().setColor(0x2b2d31).setTitle('📡 الملخص اليومي للأونر')
+    .setDescription(items.length
+      ? items.map((x, i) => `**${i + 1}.** ${x.title}\n${x.desc}${x.url ? ` · [فتح](${x.url})` : ''}`).join('\n\n').slice(0, 3900)
+      : 'ما فيه قرارات تحتاجك الحين ✅')
+    .setTimestamp();
+  await ch.send({ embeds: [e], allowedMentions: { parse: [] } }).catch(() => {});
+}
+
+app.get('/api/guild/:id/radar', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const staff = (await stfMembers(cg)).map((m) => ({ id: m.id, name: stfName(m) })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
+  res.json({ canManage: info.canManage, channels: textChannels(info.id), cfg: radarCfg(info.id), items: radarItems(cg), staff });
+}));
+app.get('/api/guild/:id/radar/items', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  await cg.members.fetch().catch(() => {});
+  res.json({ items: radarItems(cg) });
+}));
+app.put('/api/guild/:id/radar', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = (req.body || {}).cfg;
+  if (!b || typeof b !== 'object') return res.status(400).json({ error: 'bad_value' });
+  let ch = null;
+  if (b.digestChannel) {
+    if (!textChannels(info.id).some((c) => c.id === String(b.digestChannel))) return res.status(400).json({ error: 'bad_channel' });
+    ch = String(b.digestChannel);
+  }
+  const h = parseInt(b.digestHour, 10);
+  if (!(h >= 0 && h <= 23)) return res.status(400).json({ error: 'bad_value' });
+  const weights = {};
+  for (const k of Object.keys(RDR_W)) {
+    const n = parseInt((b.weights || {})[k], 10);
+    if (!(n >= 0 && n <= 100)) return res.status(400).json({ error: 'bad_value' });
+    weights[k] = n;
+  }
+  S(info.id).radar = { digestChannel: ch, digestHour: h, weights };
+  dirty = true;
+  res.json({ ok: true });
+}));
+app.post('/api/guild/:id/radar/ignore', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const id = String((req.body || {}).id || '');
+  if (!/^[a-z]{2}:[\w-]{1,40}$/.test(id)) return res.status(400).json({ error: 'bad_value' });
+  const m = dbk('radarign', info.id), now = Date.now();
+  for (const k of Object.keys(m)) if (m[k] <= now) delete m[k];
+  m[id] = now + 7 * 864e5;
+  dirty = true;
+  res.json({ ok: true });
+}));
+app.post('/api/guild/:id/radar/assign', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const { id, uid } = req.body || {};
+  await cg.members.fetch().catch(() => {});
+  const it = radarItems(cg).find((x) => x.id === id);
+  if (!it) return res.status(404).json({ error: 'not_found' });
+  const m = SNOW.test(String(uid)) ? await cg.members.fetch(String(uid)).catch(() => null) : null;
+  if (!stfIs(info.id, m)) return res.status(400).json({ error: 'bad_staff' });
+  if (it.kind === 'tk' || it.kind === 'od') {
+    const room = ((db.tickets && db.tickets[info.id]) || {}).rooms[id.slice(3)];
+    if (room) { room.claimer = m.id; dirty = true; tkSend(id.slice(3), `🚨 <@${m.id}> تم إسناد هذه التذكرة لك كمهمة عاجلة.`, { users: [m.id] }); }
+  } else {
+    const mm = dbk('radarign', info.id);
+    mm[id] = Date.now() + 7 * 864e5;
+    dirty = true;
+  }
+  m.send({ embeds: [new EmbedBuilder().setColor(0xef4444).setTitle('🚨 مهمة عاجلة').setDescription(`**${it.title}**\n${it.desc}${it.url ? `\n[فتح](${it.url})` : ''}\n\nالسيرفر: ${cg.name}`)] }).catch(() => {});
+  res.json({ ok: true });
+}));
+
+// ---------- الطاقم ----------
+app.get('/api/guild/:id/staff', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const all = await stfMembers(cg, true);
+  const cfg = stfCfg(info.id);
+  const onLeave = new Set(Object.values(dbr('leaves', info.id)).filter((x) => x.status === 'approved' && x.until > Date.now()).map((x) => x.uid));
+  const view = (m) => ({ id: m.id, name: stfName(m), avatar: m.displayAvatarURL({ size: 64, extension: 'png' }), onLeave: onLeave.has(m.id) });
+  const live = all.filter((m) => !cfg.excluded.includes(m.id));
+  const groups = cfg.roles.map((rid) => {
+    const r = cg.roles.cache.get(rid);
+    if (!r) return null;
+    const ms = live.filter((m) => m.roles.cache.has(rid));
+    return { id: r.id, name: r.name, color: r.color ? '#' + r.color.toString(16).padStart(6, '0') : '#99aab5', count: ms.length, members: ms.slice(0, 100).map(view) };
+  }).filter(Boolean);
+  const members = all.map((m) => ({ id: m.id, name: stfName(m), excluded: cfg.excluded.includes(m.id) })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
+  res.json({ canManage: info.canManage, roles: roleList(info.id), cfg: { roles: cfg.roles }, groups, members });
+}));
+app.put('/api/guild/:id/staff', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const b = (req.body || {}).cfg;
+  if (!b || !Array.isArray(b.roles) || b.roles.length > 25) return res.status(400).json({ error: 'bad_value' });
+  const ids = [...new Set(b.roles.map(String))];
+  if (!ids.every((x) => SNOW.test(x) && x !== cg.id && cg.roles.cache.has(x))) return res.status(400).json({ error: 'bad_role' });
+  S(info.id).staff = { ...stfCfg(info.id), roles: ids };
+  dirty = true;
+  res.json({ ok: true });
+}));
+app.get('/api/guild/:id/staff/profile/:uid', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const uid = req.params.uid, cg = client.guilds.cache.get(info.id);
+  if (!SNOW.test(uid)) return res.status(400).json({ error: 'bad_value' });
+  const m = await cg.members.fetch(uid).catch(() => null);
+  if (!m || !m.roles.cache.some((r) => stfRoleSet(info.id).has(r.id))) return res.status(404).json({ error: 'not_found' });
+  const rec = ((db.guilds[info.id] || {}).members || {})[uid] || { days: {} };
+  const keys = daysBack(28);
+  const weeks = [0, 1, 2, 3].map((k) => { const ks = keys.slice(k * 7, (k + 1) * 7); return { msgs: sumDays(rec, ks, 0), voice: sumDays(rec, ks, 1) }; });
+  const rooms = ((db.tickets && db.tickets[info.id]) || {}).rooms || {};
+  const claimed = Object.values(rooms).filter((r) => r.claimer === uid && !r.closed).length;
+  let infTotal = 0, inf7 = 0;
+  for (const l of Object.values((db.infr && db.infr[info.id]) || {})) for (const x of l) if (x.by === uid) { infTotal++; if (x.at > Date.now() - 7 * 864e5) inf7++; }
+  const notes = ((db.staffnotes || {})[info.id] || {})[uid] || [];
+  const names = {};
+  await Promise.all([...new Set(notes.map((n) => n.by))].map(async (id) => { const u = await getUser(id); names[id] = u ? u.globalName || u.username : 'مستخدم'; }));
+  res.json({
+    id: uid, name: stfName(m), excluded: stfCfg(info.id).excluded.includes(uid), weeks, claimed, infTotal, inf7,
+    notes: notes.slice().reverse().map((n) => ({ id: n.id, text: n.text, at: n.at, by: names[n.by] || 'مستخدم' })),
+  });
+}));
+app.post('/api/guild/:id/staff/profile/:uid/note', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const uid = req.params.uid;
+  const text = String((req.body || {}).text || '').trim();
+  if (!SNOW.test(uid) || !text || text.length > 500) return res.status(400).json({ error: 'bad_text' });
+  db.staffnotes = db.staffnotes || {};
+  const g = db.staffnotes[info.id] || (db.staffnotes[info.id] = {});
+  const l = g[uid] || (g[uid] = []);
+  if (l.length >= 100) return res.status(400).json({ error: 'limit_reached' });
+  l.push({ id: newId(), text, by: req.session.user.id, at: Date.now() });
+  dirty = true;
+  res.json({ ok: true });
+}));
+app.delete('/api/guild/:id/staff/profile/:uid/note/:nid', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const g = (db.staffnotes || {})[info.id];
+  if (g && g[req.params.uid]) { g[req.params.uid] = g[req.params.uid].filter((n) => n.id !== req.params.nid); dirty = true; }
+  res.json({ ok: true });
+}));
+app.post('/api/guild/:id/staff/profile/:uid/exclude', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const uid = req.params.uid;
+  if (!SNOW.test(uid)) return res.status(400).json({ error: 'bad_value' });
+  const cur = stfCfg(info.id);
+  const set = new Set(cur.excluded);
+  if ((req.body || {}).excluded === true) set.add(uid); else set.delete(uid);
+  S(info.id).staff = { ...cur, excluded: [...set] };
+  dirty = true;
+  res.json({ ok: true });
+}));
+
+// ---------- الإجازات ----------
+function leaClean(b, gid, cg) {
+  if (!b || typeof b !== 'object') throw codeErr('bad_value');
+  const ch = b.channel ? String(b.channel) : null;
+  if (ch && !textChannels(gid).some((c) => c.id === ch)) throw codeErr('bad_channel');
+  if (b.enabled === true && !ch) throw codeErr('bad_channel');
+  let role = null;
+  if (b.role) {
+    const r = cg.roles.cache.get(String(b.role));
+    if (!r || r.id === gid || r.managed) throw codeErr('bad_role');
+    if (DANGER_PERMS.some((p) => r.permissions.has(PermissionFlagsBits[p]))) throw codeErr('role_dangerous');
+    role = r.id;
+  }
+  let reassignTo = null;
+  if (b.reassignTo) { if (!SNOW.test(String(b.reassignTo))) throw codeErr('bad_value'); reassignTo = String(b.reassignTo); }
+  const maxDays = parseInt(b.maxDays, 10);
+  if (!(maxDays >= 1 && maxDays <= 365)) throw codeErr('bad_value');
+  const list = arr(b.types);
+  if (list.length > 20) throw codeErr('limit_reached');
+  const seen = new Set();
+  const types = list.map((t) => {
+    const name = String((t && t.name) || '').trim(), days = parseInt(t && t.days, 10);
+    if (!name || name.length > 40 || !(days >= 1 && days <= 365)) throw codeErr('bad_value');
+    let id = String(t.id || '');
+    if (!/^[a-f0-9]{6,16}$/.test(id) || seen.has(id)) id = newId();
+    seen.add(id);
+    return { id, name, days };
+  });
+  return { enabled: b.enabled === true, channel: ch, role, reassignTo, maxDays, types };
+}
+async function leaRequestsView(guild) {
+  const list = Object.values(dbr('leaves', guild.id)).sort((a, b) => b.at - a.at).slice(0, 30);
+  return Promise.all(list.map(async (x) => {
+    const u = await getUser(x.uid);
+    return { id: x.id, name: u ? u.globalName || u.username : x.uid, days: x.days, typeName: x.typeName, reason: x.reason, at: x.at, status: x.status, until: x.until || 0 };
+  }));
+}
+async function leaSubmit(guild, uid, days, typeKey, reason, by) {
+  const gid = guild.id, cfg = leaCfg(gid);
+  if (!cfg.enabled) throw codeErr('lea_off');
+  const ch = cfg.channel && guild.channels.cache.get(cfg.channel);
+  if (!ch || typeof ch.send !== 'function') throw codeErr('lea_no_channel');
+  const m = await guild.members.fetch(uid).catch(() => null);
+  if (!stfIs(gid, m)) throw codeErr('lea_not_staff');
+  reason = String(reason || '').trim().slice(0, 300);
+  if (!reason) throw codeErr('lea_reason');
+  days = parseInt(days, 10);
+  if (!(days >= 1 && days <= cfg.maxDays)) throw codeErr('lea_bad_days');
+  const L = dbk('leaves', gid);
+  if (Object.values(L).some((x) => x.uid === uid && (x.status === 'pending' || (x.status === 'approved' && x.until > Date.now())))) throw codeErr('lea_busy');
+  let type = null;
+  if (cfg.types.length) {
+    type = cfg.types.find((t) => t.id === typeKey || t.name === typeKey);
+    if (!type) throw codeErr('lea_type');
+    if (days > type.days - leaUsed(gid, uid, type.id)) throw codeErr('lea_balance');
+  }
+  const id = newId();
+  const e = new EmbedBuilder().setColor(0xfbbf24).setTitle('🌴 طلب إجازة جديد')
+    .setDescription(`**الإداري:** <@${uid}>\n**المدة:** ${days} يوم\n**النوع:** ${type ? type.name : 'عامة'}` +
+      (type ? `\n**الرصيد المتبقي:** ${type.days - leaUsed(gid, uid, type.id)} يوم` : '') + `\n\n**السبب**\n${cut(reason, 300)}`)
+    .setThumbnail(m.displayAvatarURL({ size: 128 })).setTimestamp();
+  const msg = await ch.send({
+    embeds: [e], allowedMentions: { parse: [] },
+    components: [{ type: 1, components: [
+      { type: 2, style: 3, custom_id: `lea:a:${id}`, label: 'قبول', emoji: { name: '✅' } },
+      { type: 2, style: 4, custom_id: `lea:r:${id}`, label: 'رفض', emoji: { name: '❌' } },
+    ] }],
+  }).catch(() => null);
+  if (!msg) throw codeErr('lea_send');
+  L[id] = { id, uid, days, type: type ? type.id : null, typeName: type ? type.name : 'عامة', reason, at: Date.now(), status: 'pending', by: by || uid, msgUrl: msg.url };
+  dirty = true;
+  return L[id];
+}
+function leaReassign(guild, uid, cfg) {
+  const rooms = ((db.tickets && db.tickets[guild.id]) || {}).rooms || {};
+  for (const [cid, r] of Object.entries(rooms)) {
+    if (r.claimer !== uid || r.closed) continue;
+    r.claimer = cfg.reassignTo && cfg.reassignTo !== uid ? cfg.reassignTo : null;
+    dirty = true;
+    if (r.claimer) tkSend(cid, `🔁 تم إسناد التذكرة إلى <@${r.claimer}> لأن <@${uid}> في إجازة.`, { users: [r.claimer] });
+    else tkSend(cid, `⚠️ <@${uid}> صار في إجازة والتذكرة بدون مستلم حالياً.`);
+  }
+}
+async function leaSweep(guild) {
+  const L = db.leaves && db.leaves[guild.id];
+  if (!L) return;
+  for (const x of Object.values(L)) {
+    if (x.status !== 'approved' || !x.until || x.until > Date.now()) continue;
+    x.status = 'ended'; dirty = true;
+    const rid = x.role || leaCfg(guild.id).role;
+    if (!rid) continue;
+    const m = await guild.members.fetch(x.uid).catch(() => null);
+    if (m && m.roles.cache.has(rid)) await m.roles.remove(rid, 'OPS: leave ended').catch(() => {});
+  }
+}
+
+app.get('/api/guild/:id/leaves', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const staff = (await stfMembers(cg)).map((m) => ({ id: m.id, name: stfName(m) })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
+  res.json({ canManage: info.canManage, channels: textChannels(info.id), roles: roleList(info.id), staff, cfg: leaCfg(info.id), requests: await leaRequestsView(cg) });
+}));
+app.get('/api/guild/:id/leaves/requests', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  res.json({ requests: await leaRequestsView(client.guilds.cache.get(info.id)) });
+}));
+app.put('/api/guild/:id/leaves', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  let cfg;
+  try { cfg = leaClean((req.body || {}).cfg, info.id, client.guilds.cache.get(info.id)); }
+  catch (e) { if (e.code) return res.status(400).json({ error: e.code }); throw e; }
+  S(info.id).leaves = cfg;
+  dirty = true;
+  res.json({ ok: true, cfg });
+}));
+app.post('/api/guild/:id/leaves/request', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = req.body || {};
+  if (!SNOW.test(String(b.uid || ''))) return res.status(400).json({ error: 'bad_staff' });
+  try {
+    await leaSubmit(client.guilds.cache.get(info.id), String(b.uid), b.days, b.type, b.reason, req.session.user.id);
+    res.json({ ok: true });
+  } catch (e) { if (e.code) return res.status(400).json({ error: e.code }); throw e; }
+}));
+
+// ---------- /leave + أزرار القبول والرفض ----------
+const LEA_CMD = {
+  name: 'leave', description: 'طلب إجازة (للطاقم)', dmPermission: false,
+  options: [
+    { type: 4, name: 'days', description: 'عدد الأيام', required: true, minValue: 1, maxValue: 365 },
+    { type: 3, name: 'reason', description: 'السبب', required: true, maxLength: 300 },
+    { type: 3, name: 'type', description: 'نوع الإجازة', required: false, autocomplete: true },
+  ],
+};
+async function onLeaveInteraction(i) {
+  if (!i.guildId) return;
+  if (i.isAutocomplete && i.isAutocomplete()) {
+    if (i.commandName !== 'leave') return;
+    const q = String(i.options.getFocused() || '').toLowerCase();
+    return void (await i.respond(leaCfg(i.guildId).types.filter((t) => t.name.toLowerCase().includes(q)).map((t) => ({ name: t.name, value: t.id }))));
+  }
+  if (i.isChatInputCommand && i.isChatInputCommand() && i.commandName === 'leave') {
+    await i.deferReply({ flags: 64 });
+    try {
+      await leaSubmit(i.guild, i.user.id, i.options.getInteger('days', true), i.options.getString('type'), i.options.getString('reason', true));
+      return void (await i.editReply({ content: '✅ انرسل طلب إجازتك للمراجعة.' }));
+    } catch (e) { return void (await i.editReply({ content: '⚠️ ' + (LEA_MSG[e.code] || 'تعذر إرسال الطلب.') })); }
+  }
+  const cid = String(i.customId || '');
+  if (!i.isButton() || !/^lea:[ar]:/.test(cid)) return;
+  const [, act, id] = cid.split(':');
+  if (!i.member.permissions.has(PermissionFlagsBits.ManageGuild)) return void (await i.reply({ content: '⚠️ المراجعة لأصحاب صلاحية إدارة السيرفر.', flags: 64 }));
+  const x = dbr('leaves', i.guildId)[id];
+  if (!x || x.status !== 'pending') return void (await i.reply({ content: '⚠️ هذا الطلب تمت معالجته.', flags: 64 }));
+  if (x.uid === i.user.id) return void (await i.reply({ content: '⚠️ ما بتقدر تراجع طلبك بنفسك.', flags: 64 }));
+  const cfg = leaCfg(i.guildId), ok = act === 'a';
+  x.status = ok ? 'approved' : 'rejected'; x.reviewer = i.user.id;
+  if (ok) { x.until = Date.now() + x.days * 864e5; x.role = cfg.role; }
+  dirty = true;
+  const emb = EmbedBuilder.from(i.message.embeds[0]).setColor(ok ? 0x22c55e : 0xef4444)
+    .setFooter({ text: `${ok ? 'تم القبول' : 'تم الرفض'} بواسطة ${i.user.username}` });
+  await i.update({ embeds: [emb], components: [] });
+  if (ok) {
+    const m = await i.guild.members.fetch(x.uid).catch(() => null);
+    const role = cfg.role && i.guild.roles.cache.get(cfg.role);
+    if (m && role && role.editable) await m.roles.add(role.id, 'OPS: leave').catch(() => {});
+    leaReassign(i.guild, x.uid, cfg);
+  }
+  const u = await client.users.fetch(x.uid).catch(() => null);
+  if (u) u.send(ok ? `✅ تم قبول إجازتك (${x.days} يوم) في سيرفر **${i.guild.name}**.` : `❌ تم رفض طلب إجازتك في سيرفر **${i.guild.name}**.`).catch(() => {});
+}
+async function staffSweep() {
+  if (!client || !botReady) return;
+  const p = {};
+  for (const x of RIY.formatToParts(Date.now())) p[x.type] = x.value;
+  const day = `${p.year}-${p.month}-${p.day}`, hour = Number(p.hour);
+  for (const guild of client.guilds.cache.values()) {
+    try {
+      const rc = radarCfg(guild.id), done = dbk('radardone', guild.id);
+      if (rc.digestChannel && hour === rc.digestHour && done.day !== day) { done.day = day; dirty = true; await radarDigest(guild); }
+      await leaSweep(guild);
+    } catch (e) { console.error('[staff]', e.message); }
+  }
+}
+function attachStaff(client) {
+  if (!client) return;
+  client.once(Events.ClientReady, async (c) => {
+    try { await c.application.commands.create(LEA_CMD); } catch (e) { console.error('[leave] register:', e.message); }
+    staffSweep().catch(() => {});
+  });
+  client.on(Events.InteractionCreate, (i) => { onLeaveInteraction(i).catch((e) => console.error('[leave]', e.message)); });
+}
+setInterval(() => staffSweep().catch(() => {}), 60000);
 app.listen(PORT, () => console.log(`OPS COIN site running on http://localhost:${PORT}`));
 
 async function onChannelSync(msg) {
@@ -15623,6 +15987,10 @@ const getLists = async () => {
       { id: 'applysys', label: 'التقديم', ic: 'clipboardCheck', children: [
         { id: 'apply-forms', label: 'نماذج التقديم', ic: 'clipboardList', href: `${base}/apply-forms` },
         { id: 'apply', label: 'نظام التقديم', ic: 'clipboardCheck', href: `${base}/apply` },
+      ] },{ id: 'staffsys', label: 'إدارة الطاقم', ic: 'staff', children: [
+        { id: 'radar', label: 'رادار الإدارة', ic: 'radar', href: `${base}/radar` },
+        { id: 'staff', label: 'الطاقم', ic: 'users', href: `${base}/staff` },
+        { id: 'leaves', label: 'الإجازات', ic: 'palm', href: `${base}/leaves` },
       ] },
       { id: 'welcome', label: 'الترحيب والمغادرة', ic: 'userplus', href: `${base}/welcome` },
       { id: 'autoroles', label: 'الرتب التلقائية', ic: 'userplus', href: `${base}/autoroles` },
@@ -15640,9 +16008,6 @@ const getLists = async () => {
             { id: 'nagham', label: 'نغم (الموسيقى)', ic: 'music', href: `${base}/nagham`, badge: 'جديد' },
                   { id: 'rolesend', label: 'توزيع الرتب', ic: 'rolesend', href: `${base}/rolesend`, badge: 'جديد' },
       { id: 'zajel', label: 'زاجـــــل', ic: 'feather', href: `${base}/zajel`, badge: 'جديد' },
-            { id: 'staffsys', label: 'إدارة الطاقم', ic: 'staff', children: [
-        { id: 'staff', label: 'الطاقم', ic: 'staff', href: `${base}/staff` },
-      ] },
       { id: 'changelog', label: 'سجلات التحديثات', ic: 'clipboardList', href: `${base}/changelog` },
     ];
   }Object.assign(ICONS, {
@@ -16602,79 +16967,405 @@ function pageHidden(r) {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
-  }  // ===================== إدارة الطاقم (الواجهة) =====================
-  Object.assign(ICONS, { staff: '<circle cx="9" cy="8" r="4"/><path d="M2 20c0-4 3-6 7-6 1.500 0 3 .3 4 1M18 14l3 3-3 3-3-3z"/>' });
-  Object.assign(ERRS, { stf_above_you: 'ما بتقدر تسحب عضوية شخص رتبته بمستواك أو أعلى.' });
+  }  // =====================  إدارة الطاقم (رادار / الطاقم / الإجازات)  =====================
+  Object.assign(ICONS, {
+    radar: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
+    staff: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6 1.6 0 3 .4 4.1 1.1"/><circle cx="18" cy="17" r="2"/><path d="M18 13.5v1M18 19.5v1M21 17h-1M16 17h-1"/>',
+    palm: '<path d="M12 22V10M12 10c0-4-3-6-7-5 3 0 5 2 7 5zM12 10c0-4 3-6 7-5-3 0-5 2-7 5zM12 10c-3-1-6 1-7 4 2-2 4-3 7-4zM12 10c3-1 6 1 7 4-2-2-4-3-7-4z"/>',
+    refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>',
+  });
+  Object.assign(ERRS, {
+    bad_staff: 'اختر عضواً من الطاقم.',
+    lea_off: 'نظام الإجازات غير مفعّل.',
+    lea_no_channel: 'روم مراجعة الإجازات غير محدد.',
+    lea_not_staff: 'هذا العضو مو من الطاقم.',
+    lea_busy: 'عنده طلب إجازة معلّق أو إجازة جارية.',
+    lea_bad_days: 'عدد الأيام غير صحيح أو أكبر من الحد المسموح.',
+    lea_type: 'اختر نوع الإجازة.',
+    lea_balance: 'رصيد هذا النوع ما يكفي.',
+    lea_reason: 'اكتب السبب.',
+    lea_send: 'تعذر إرسال الطلب لروم المراجعة.',
+  });
 
+  // نافذة اختيار عضو طاقم
+  function staffPicker(list, title) {
+    return new Promise((resolve) => {
+      const done = (v) => { ov.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+      const onKey = (e) => { if (e.key === 'Escape') done(null); };
+      const sel = el('select', { class: 'sel full', 'aria-label': 'عضو الطاقم' },
+        el('option', { value: '' }, '— اختر —'), list.map((m) => el('option', { value: m.id }, m.name)));
+      const ov = el('div', { class: 'cm-ov', role: 'dialog', 'aria-modal': 'true', onclick: (e) => { if (e.target === ov) done(null); } },
+        el('div', { class: 'cm-box' }, el('h3', {}, title), sel,
+          el('div', { class: 'cm-btns' },
+            el('button', { class: 'cm-btn ok', type: 'button', onclick: () => sel.value && done(sel.value) }, 'إسناد'),
+            el('button', { class: 'cm-btn cancel', type: 'button', onclick: () => done(null) }, 'إلغاء'))));
+      document.body.append(ov);
+      document.addEventListener('keydown', onKey);
+    });
+  }
+
+  // ---------------- رادار الإدارة ----------------
+  function pageRadar(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    let d = null, cfg = null, base = null, bar = null, items = [];
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+    const list = el('div', { class: 'stack' });
+    const KIND = { tk: 'تذكرة', od: 'متأخرة', lv: 'إجازة', ap: 'تقديم', hl: 'صحة السيرفر' };
+
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/radar`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg); base = clone(d.cfg); items = d.items;
+      build();
+    }
+    async function loadItems() {
+      put(list, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+      try { items = (await api(`/api/guild/${gid}/radar/items`)).items; } catch (e) { put(list, errorBox(loadItems)); return; }
+      drawItems();
+    }
+    async function save() {
+      try {
+        await apiSend('PUT', `/api/guild/${gid}/radar`, { cfg });
+        base = clone(cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        bar.refresh();
+        loadItems();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    async function assign(x) {
+      if (!d.staff.length) return fl.show('حدد رتب الطاقم أولاً من صفحة الطاقم.', false);
+      const uid = await staffPicker(d.staff, 'إسناد: ' + x.title);
+      if (!uid) return;
+      try { await apiSend('POST', `/api/guild/${gid}/radar/assign`, { id: x.id, uid }); fl.show('تم الإسناد ✅'); loadItems(); }
+      catch (e) { fl.show(errText(e), false); }
+    }
+    async function ignore(x) {
+      try {
+        await apiSend('POST', `/api/guild/${gid}/radar/ignore`, { id: x.id });
+        items = items.filter((y) => y.id !== x.id); drawItems(); fl.show('انخفى 7 أيام');
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    function drawItems() {
+      const ro = !d.canManage;
+      put(list, items.length
+        ? items.map((x) => el('div', { class: 'lrow' },
+            el('span', { class: 'hbox gold' }, icon(x.kind === 'hl' ? 'shield' : x.kind === 'lv' ? 'palm' : x.kind === 'ap' ? 'clipboardList' : 'ticket')),
+            el('span', { class: 'nm' }, x.title, el('small', { class: 'muted' }, x.desc)),
+            el('span', { class: 'mbadge' }, KIND[x.kind] || ''),
+            el('span', { class: 'pbadge' }, 'وزن ' + NF(x.w)),
+            x.url ? el('a', { class: 'btn ghost small', href: x.url, target: '_blank', rel: 'noopener' }, 'فتح') : null,
+            x.kind !== 'hl' ? el('button', { class: 'btn ghost small', type: 'button', disabled: ro, onclick: () => assign(x) }, 'إسناد') : null,
+            el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, onclick: () => ignore(x) }, 'تجاهل')))
+        : el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, icon('trophy')), el('h3', {}, 'ما فيه قرارات تحتاجك الحين')));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const chSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'روم الملخص اليومي' },
+        el('option', { value: '' }, '— بدون —'),
+        d.channels.map((c) => el('option', { value: c.id, selected: c.id === cfg.digestChannel }, '# ' + c.name)));
+      chSel.addEventListener('change', () => { cfg.digestChannel = chSel.value || null; touch(); });
+      const hour = el('input', { class: 'inp', type: 'number', min: 0, max: 23, value: cfg.digestHour, disabled: ro, 'aria-label': 'الساعة' });
+      hour.addEventListener('input', () => { const v = parseInt(hour.value, 10); if (v >= 0 && v <= 23) { cfg.digestHour = v; touch(); } });
+      const W = [['unclaimed', 'وزن التكتات غير المستلمة'], ['objections', 'وزن الاعتراضات المعلّقة'], ['overdue', 'وزن المهام المتأخرة'], ['health', 'وزن مشاكل صحة السيرفر']]
+        .map(([k, t]) => {
+          const i = el('input', { class: 'inp', type: 'number', min: 0, max: 100, value: cfg.weights[k], disabled: ro, 'aria-label': t });
+          i.addEventListener('input', () => { const v = parseInt(i.value, 10); if (v >= 0 && v <= 100) { cfg.weights[k] = v; touch(); } });
+          return [el('label', { class: 'flabel' }, t), i];
+        });
+
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'إدارة الطاقم'),
+        el('h1', { class: 'greet' }, 'رادار الإدارة'),
+        el('p', { class: 'lead' }, 'أولويات التكتات والمهام والموافقات والفعاليات بالبيانات الحقيقية'),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
+        el('section', { class: 'panelc' },
+          el('div', { class: 'rowbar' },
+            el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('radar')), el('h2', {}, 'رادار القرارات')),
+            el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'تحديث', onclick: loadItems }, icon('refresh'))),
+          el('p', { class: 'muted' }, 'مرتّبة حسب الوزن — تجاهل قرار يخفيه 7 أيام، والإسناد يحوّله مهمة عاجلة لعضو طاقم'),
+          list),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('doc')), el('h2', {}, 'الملخص اليومي للأونر')),
+          el('p', { class: 'muted' }, 'يترسل مرة باليوم في الوقت المحدد لروم المالك'),
+          el('label', { class: 'flabel' }, 'روم الملخص اليومي'), chSel,
+          el('label', { class: 'flabel' }, 'الساعة (0–23 بتوقيت السعودية)'), hour),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('sliders')), el('h2', {}, 'أوزان الأولويات')),
+          el('p', { class: 'muted' }, 'كل نوع قرار له وزن — الأعلى يطلع أول في الرادار. التغيير يُحفظ مع باقي الإعدادات.'),
+          W),
+        bar.node);
+      drawItems(); bar.refresh();
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
+  }
+
+  // ---------------- الطاقم ----------------
   function pageStaff(r) {
     const gid = r.gid;
     const box = el('div', { class: 'page' });
     const fl = flasher();
-    const file = el('div', { class: 'stack' });
-    const when = (t) => new Date(t).toLocaleDateString('ar-EG');
-    const line = (a, b) => el('div', { class: 'trow' }, el('span', {}, a), el('small', { class: 'muted' }, b));
-    let d = null, picked = [], current = '';
-
-    async function showMember(uid) {
-      current = uid;
-      put(file);
-      if (!uid) return;
-      let m;
-      try { m = await api(`/api/guild/${gid}/staff/${uid}`); } catch (_) { return fl.show('تعذر تحميل ملف الإداري.', false); }
-      if (current !== uid) return;
-      const note = el('input', { class: 'inp', maxlength: '500', placeholder: 'اكتب ملاحظة...' });
-      const send = async (path, body, msg) => {
-        try { await apiSend('POST', `/api/guild/${gid}/staff/${uid}/${path}`, body); fl.show(msg); return true; }
-        catch (e) { fl.show(errText(e), false); return false; }
-      };
-      put(file,
-        line('أداء آخر 7 أيام', `${NF(m.week.msgs)} رسالة · ${fmtMin(m.week.voice)} صوت`),
-        el('b', {}, 'سجل الأعمال'),
-        m.actions.length ? m.actions.map((a) => line(`${a.type} ← ${a.uid}${a.reason ? ' · ' + a.reason : ''}`, when(a.at))) : el('small', { class: 'muted' }, 'لا يوجد أعمال مسجلة.'),
-        el('b', {}, 'الملاحظات'),
-        m.notes.map((n) => line(n.text, `${n.by} · ${when(n.at)}`)),
-        note,
-        el('div', { class: 'btnrow' },
-          el('button', { class: 'btn primary small', type: 'button', onclick: async () => {
-            if (note.value.trim() && await send('note', { text: note.value }, 'انحفظت الملاحظة ✅')) showMember(uid);
-          } }, 'إضافة ملاحظة'),
-          el('button', { class: 'btn ghost small danger', type: 'button', onclick: async () => {
-            if (!await confirmModal({ title: 'سحب العضوية', text: 'رح تنسحب منه كل رتب الطاقم. متأكد؟', okText: 'اسحب' })) return;
-            if (await send('strip', {}, 'تم سحب العضوية ✅')) load();
-          } }, 'سحب العضوية من الطاقم')));
-    }
+    let d = null, cfg = null, base = null, bar = null;
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+    const groupsBox = el('div', { class: 'stack' });
+    const profBox = el('div', {});
+    let curUid = '';
+    const dt = (t) => new Date(t).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
 
     async function load() {
       try { d = await api(`/api/guild/${gid}/staff`); } catch (e) { put(box, errorBox(load)); return; }
-      picked = d.roles;
-      current = '';
-      put(file);
-      const people = new Map(d.groups.flatMap((g) => g.members).map((m) => [m.id, m.name]));
-      const sel = el('select', { class: 'sel full', 'aria-label': 'الإداري' },
+      cfg = clone(d.cfg); base = clone(d.cfg);
+      build();
+    }
+    async function refreshGroups() {
+      try { const j = await api(`/api/guild/${gid}/staff`); d.groups = j.groups; d.members = j.members; drawGroups(); }
+      catch (e) { fl.show(errText(e), false); }
+    }
+    async function save() {
+      try {
+        await apiSend('PUT', `/api/guild/${gid}/staff`, { cfg });
+        base = clone(cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        bar.refresh();
+        refreshGroups();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    function drawGroups() {
+      put(groupsBox, d.groups.length
+        ? d.groups.map((g) => el('div', { class: 'rwcard' },
+            el('div', { class: 'rowbar' },
+              el('div', { class: 'mrow' }, el('i', { class: 'cdot', style: 'background:' + g.color }), el('b', {}, g.name)),
+              el('small', { class: 'muted' }, NF(g.count) + ' عضو')),
+            g.members.length
+              ? g.members.map((m) => el('div', { class: 'lrow' },
+                  el('img', { src: m.avatar, alt: '', width: 40, height: 40 }),
+                  el('span', { class: 'nm' }, m.name),
+                  m.onLeave ? el('span', { class: 'stbadge warn' }, 'في إجازة') : null))
+              : el('small', { class: 'muted' }, 'ما فيه أحد')))
+        : el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, icon('sparkles' in ICONS ? 'sparkles' : 'star')),
+            el('h3', {}, 'حدد رتب الطاقم واحفظ عشان يطلعون هنا.')));
+    }
+    async function loadProfile(uid) {
+      curUid = uid;
+      if (!uid) return put(profBox);
+      put(profBox, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+      let p;
+      try { p = await api(`/api/guild/${gid}/staff/profile/${uid}`); } catch (e) { put(profBox, errorBox(() => loadProfile(uid))); return; }
+      if (curUid !== uid) return;
+      const ro = !d.canManage;
+      const note = el('textarea', { class: 'inp ta', rows: 3, maxlength: 500, placeholder: 'اكتب ملاحظة عن الإداري...', disabled: ro, 'aria-label': 'ملاحظة' });
+      const WL = ['قبل 3 أسابيع', 'قبل أسبوعين', 'الأسبوع الماضي', 'هذا الأسبوع'];
+      put(profBox, el('div', { class: 'stack' },
+        el('div', { class: 'cards4' },
+          statCard('chat', NF(p.weeks[3].msgs), 'رسائل آخر 7 أيام'),
+          statCard('mic', fmtMin(p.weeks[3].voice), 'صوت آخر 7 أيام'),
+          statCard('ticket', NF(p.claimed), 'تذاكر مستلمة حالياً'),
+          statCard('gavel', `${NF(p.inf7)} / ${NF(p.infTotal)}`, 'عقوبات نفّذها (أسبوع / كلي)')),
+        el('div', { class: 'tblwrap' }, el('table', { class: 'tbl' },
+          el('thead', {}, el('tr', {}, el('th', {}, 'الأداء الأسبوعي'), el('th', {}, 'الرسائل'), el('th', {}, 'الصوت'))),
+          el('tbody', {}, p.weeks.map((w, i) => el('tr', {}, el('td', {}, WL[i]), el('td', {}, NF(w.msgs)), el('td', {}, fmtMin(w.voice))))))),
+        el('label', { class: 'flabel' }, 'الملاحظات'),
+        p.notes.length
+          ? p.notes.map((n) => el('div', { class: 'lrow' },
+              el('span', { class: 'nm', style: 'white-space:normal' }, n.text, el('small', { class: 'muted' }, `${n.by} · ${dt(n.at)}`)),
+              el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, 'aria-label': 'حذف', onclick: async () => {
+                try { await apiSend('DELETE', `/api/guild/${gid}/staff/profile/${uid}/note/${n.id}`); loadProfile(uid); } catch (e) { fl.show(errText(e), false); }
+              } }, icon('trash'))))
+          : el('small', { class: 'muted' }, 'لا توجد ملاحظات'),
+        note,
+        el('div', { class: 'btnrow end' },
+          el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, onclick: async () => {
+            const yes = await confirmModal({ title: p.excluded ? 'إعادة العضو للوحة' : 'سحب العضوية من اللوحة', text: p.name, okText: 'تأكيد', cancelText: 'إلغاء' });
+            if (!yes) return;
+            try { await apiSend('POST', `/api/guild/${gid}/staff/profile/${uid}/exclude`, { excluded: !p.excluded }); fl.show('تم ✅'); await refreshGroups(); loadProfile(uid); }
+            catch (e) { fl.show(errText(e), false); }
+          } }, p.excluded ? 'إعادة العضو للوحة' : 'سحب العضوية من اللوحة'),
+          el('button', { class: 'btn primary small', type: 'button', disabled: ro, onclick: async () => {
+            if (!note.value.trim()) return fl.show('اكتب الملاحظة أولاً.', false);
+            try { await apiSend('POST', `/api/guild/${gid}/staff/profile/${uid}/note`, { text: note.value }); fl.show('تمت إضافة الملاحظة ✅'); loadProfile(uid); }
+            catch (e) { fl.show(errText(e), false); }
+          } }, icon('plus'), 'إضافة ملاحظة'))));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const mSel = el('select', { class: 'sel full', 'aria-label': 'الإداري' },
         el('option', { value: '' }, '— بدون —'),
-        [...people].map(([id, name]) => el('option', { value: id }, name)));
-      sel.addEventListener('change', () => showMember(sel.value));
+        d.members.map((m) => el('option', { value: m.id, selected: m.id === curUid }, m.name + (m.excluded ? ' (مستبعد)' : ''))));
+      mSel.addEventListener('change', () => loadProfile(mSel.value));
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
       put(box,
-        el('p', { class: 'eyebrow' }, 'إدارة الطاقم'),
+        el('p', { class: 'eyebrow' }, 'الأنظمة ‹ إدارة الطاقم'),
         el('h1', { class: 'greet' }, 'الطاقم'),
         el('p', { class: 'lead' }, 'رتب الطاقم وأعضاؤها'),
-        el('div', { class: 'stf-online' }, `متصل • ${d.botName}`),
         fl,
-        el('section', { class: 'panelc' }, el('h2', {}, 'رتب الطاقم'),
-          el('p', { class: 'muted' }, 'أصحاب هذه الرتب بينحسبوا طاقم'),
-          multiPick(d.allRoles, picked, 'اختر رتب...', false, (v) => { picked = v; }),
-          el('button', { class: 'btn primary', type: 'button', onclick: async () => {
-            try { await apiSend('PUT', `/api/guild/${gid}/staff`, { roles: picked }); await load(); fl.show('تم الحفظ ✅'); }
-            catch (e) { fl.show(errText(e), false); }
-          } }, 'حفظ')),
-        el('section', { class: 'panelc' }, el('h2', {}, '🧑‍💼 ملف الإداري'),
-          el('p', { class: 'muted' }, 'سجل الأعمال والملاحظات والأداء الأسبوعي وسحب العضوية'), sel, file),
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
         el('section', { class: 'panelc' },
-          el('div', { class: 'trow' }, el('h2', {}, 'الطاقم'), el('button', { class: 'btn ghost small', type: 'button', onclick: load }, 'تحديث')),
-          d.groups.length ? d.groups.map((g) => el('div', { class: 'stf-group' },
-            el('b', {}, el('i', { class: 'cdot', style: 'background:' + g.color }), ` ${g.name} · ${NF(g.members.length)} عضو`),
-            el('small', { class: 'muted' }, g.members.map((m) => m.name).join('، ') || 'ما فيه أحد')))
-            : el('p', { class: 'muted center' }, '✨ حدد رتب الطاقم واحفظ عشان يطلعوا هون')));
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('users')), el('h2', {}, 'رتب الطاقم')),
+          el('p', { class: 'muted' }, 'هذي الرتب (مع رتب الدعم في التكتات والدعم الصوتي) تنحسب طاقم في المراقبة والأداء.'),
+          el('label', { class: 'flabel' }, 'رتب الطاقم'),
+          multiPick(d.roles, cfg.roles, 'اختر رتب...', ro, (v) => { cfg.roles = v; touch(); })),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('user')), el('h2', {}, 'ملف الإداري')),
+          el('p', { class: 'muted' }, 'سجل الأعمال والملاحظات وتاريخ الأداء الأسبوعي — وسحب العضوية من اللوحة.'),
+          el('label', { class: 'flabel' }, 'الإداري'), mSel, profBox),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'rowbar' },
+            el('div', { class: 'phd' }, el('h2', {}, 'الطاقم')),
+            el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'تحديث', onclick: refreshGroups }, icon('refresh'))),
+          groupsBox),
+        bar.node);
+      drawGroups(); bar.refresh();
+      if (curUid) loadProfile(curUid);
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
+  }
+
+  // ---------------- الإجازات ----------------
+  function pageLeaves(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    let d = null, cfg = null, base = null, bar = null, reqs = [];
+    const form = { uid: '', days: 3, type: '', reason: '' };
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+    const reqBox = el('div', { class: 'stack' });
+    const dt = (t) => new Date(t).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+    const ST = { pending: ['قيد المراجعة', 'warn'], approved: ['مقبولة', 'on'], rejected: ['مرفوضة', 'off'], ended: ['منتهية', 'off'] };
+
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/leaves`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg); base = clone(d.cfg); reqs = d.requests;
+      build();
+    }
+    async function loadReq() {
+      try { reqs = (await api(`/api/guild/${gid}/leaves/requests`)).requests; drawReq(); } catch (e) { put(reqBox, errorBox(loadReq)); }
+    }
+    async function save() {
+      if (cfg.types.some((t) => !t.name.trim())) return fl.show('اكتب اسم كل نوع إجازة.', false);
+      try {
+        const j = await apiSend('PUT', `/api/guild/${gid}/leaves`, { cfg });
+        cfg = clone(j.cfg); base = clone(j.cfg); d.cfg = clone(j.cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        build();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    function drawReq() {
+      put(reqBox, reqs.length
+        ? reqs.map((x) => {
+            const st = ST[x.status] || ST.ended;
+            return el('div', { class: 'lrow' },
+              el('span', { class: 'nm', style: 'white-space:normal' }, `${x.name} · ${x.days} يوم · ${x.typeName}`,
+                el('small', { class: 'muted' }, `${x.reason} · ${dt(x.at)}`)),
+              el('span', { class: 'stbadge ' + st[1] }, st[0]));
+          })
+        : el('div', { class: 'empty boxed big' }, el('span', { class: 'emptyico' }, icon('sparkles' in ICONS ? 'sparkles' : 'star')), el('h3', {}, 'ما فيه طلبات إجازة.')));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const sw = toggle(cfg.enabled, (v) => { cfg.enabled = v; touch(); }, ro);
+      sw.classList.add('green');
+      const sel = (label, key, opts, ph) => {
+        const s = el('select', { class: 'sel full', disabled: ro, 'aria-label': label },
+          el('option', { value: '' }, ph || '— بدون —'),
+          opts.map((o) => el('option', { value: o.id, selected: o.id === cfg[key] }, o.name)));
+        s.addEventListener('change', () => { cfg[key] = s.value || null; touch(); });
+        return [el('label', { class: 'flabel' }, label), s];
+      };
+      const maxIn = el('input', { class: 'inp', type: 'number', min: 1, max: 365, value: cfg.maxDays, disabled: ro, 'aria-label': 'أقصى مدة' });
+      maxIn.addEventListener('input', () => { const v = parseInt(maxIn.value, 10); if (v >= 1 && v <= 365) { cfg.maxDays = v; touch(); } });
+
+      // أنواع الإجازة
+      const typesBox = el('div', { class: 'stack' });
+      const addType = el('button', { class: 'addbox', type: 'button', disabled: ro, onclick: () => {
+        if (cfg.types.length >= 20) return fl.show('الحد الأقصى 20 نوع.', false);
+        cfg.types.push({ id: rndId(), name: '', days: 15 }); drawTypes(); touch();
+      } }, icon('plus'), 'إضافة نوع إجازة');
+      const drawTypes = () => put(typesBox, cfg.types.length
+        ? cfg.types.map((t, i) => {
+            const nm = el('input', { class: 'inp', type: 'text', maxlength: 40, placeholder: 'سنوية', disabled: ro, 'aria-label': 'اسم النوع' });
+            nm.value = t.name;
+            nm.addEventListener('input', () => { t.name = nm.value; touch(); });
+            const dy = el('input', { class: 'inp', type: 'number', min: 1, max: 365, value: t.days, disabled: ro, 'aria-label': 'الرصيد السنوي' });
+            dy.addEventListener('input', () => { const v = parseInt(dy.value, 10); if (v >= 1 && v <= 365) { t.days = v; touch(); } });
+            return el('div', { class: 'rwcard' },
+              el('div', { class: 'rowbar' }, el('b', {}, `${t.name || 'نوع جديد'} · ${t.days} يوم/سنة`),
+                el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro, onclick: () => { cfg.types.splice(i, 1); drawTypes(); touch(); } }, 'حذف')),
+              el('label', { class: 'flabel' }, 'اسم النوع'), nm,
+              el('label', { class: 'flabel' }, 'الرصيد السنوي (أيام)'), dy);
+          })
+        : el('div', { class: 'empty boxed' }, icon('doc'), el('p', {}, 'القائمة فاضية. أضف أول عنصر 👇')));
+
+      // طلب من اللوحة
+      const typeOpts = base.types.map((t) => el('option', { value: t.id }, t.name));
+      const uSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'الإداري' }, el('option', { value: '' }, '— بدون —'),
+        d.staff.map((m) => el('option', { value: m.id }, m.name)));
+      uSel.addEventListener('change', () => { form.uid = uSel.value; });
+      const days = el('input', { class: 'inp', type: 'number', min: 1, max: 365, value: form.days, disabled: ro, 'aria-label': 'عدد الأيام' });
+      days.addEventListener('input', () => { form.days = parseInt(days.value, 10) || 1; });
+      const tSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'نوع الإجازة' }, el('option', { value: '' }, '— بدون —'), typeOpts);
+      tSel.addEventListener('change', () => { form.type = tSel.value; });
+      const reason = el('input', { class: 'inp', type: 'text', maxlength: 300, disabled: ro, 'aria-label': 'السبب' });
+      reason.addEventListener('input', () => { form.reason = reason.value; });
+      const send = el('button', { class: 'btn primary wide', type: 'button', disabled: ro, onclick: async () => {
+        if (dirty()) return fl.show('احفظ الإعدادات أولاً.', false);
+        if (!form.uid) return fl.show(ERRS.bad_staff, false);
+        send.disabled = true;
+        try {
+          await apiSend('POST', `/api/guild/${gid}/leaves/request`, { uid: form.uid, days: form.days, type: form.type, reason: form.reason });
+          fl.show('انرسل الطلب لروم المراجعة ✅');
+          reason.value = ''; form.reason = '';
+          loadReq();
+        } catch (e) { fl.show(errText(e), false); }
+        send.disabled = ro;
+      } }, 'إرسال الطلب');
+
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'الأنظمة ‹ إدارة الطاقم'),
+        el('h1', { class: 'greet' }, 'الإجازات'),
+        el('p', { class: 'lead' }, 'طلبات الإجازة بـ /leave مع قبول ورفض ورتبة إجازة'),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('palm')), el('h2', {}, 'الإعدادات')),
+          el('p', { class: 'muted' }, 'الإداري يكتب /leave بعدد الأيام والسبب ← يترسل لروم المراجعة بقبول ورفض ← عند القبول ياخذ رتبة الإجازة وتنشال تلقائيًا بعد المدة'),
+          el('div', { class: 'bhv' }, el('b', {}, 'تفعيل الإجازات'), sw),
+          sel('روم مراجعة الإجازات', 'channel', d.channels.map((c) => ({ id: c.id, name: '# ' + c.name }))),
+          sel('رتبة الإجازة', 'role', d.roles),
+          el('label', { class: 'flabel' }, 'أقصى مدة (أيام)'), maxIn,
+          sel('إعادة إسناد تكتات المجاز إلى', 'reassignTo', d.staff),
+          el('small', { class: 'muted' }, 'لما تقبل إجازة، تكتاته المفتوحة تنتقل لهذا العضو (فاضي = تبقى بلا مستلم)')),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('doc')), el('h2', {}, 'أنواع الإجازة')),
+          el('p', { class: 'muted' }, 'كل نوع له رصيد سنوي بالأيام — لما يخلص رصيد النوع ما يقدر يطلب منه. فاضي = نوع واحد عام برصيد أقصى المدة.'),
+          typesBox, addType),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'rowbar' },
+            el('div', { class: 'phd' }, el('h2', {}, 'الطلبات')),
+            el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'تحديث', onclick: loadReq }, icon('refresh'))),
+          reqBox),
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('pen')), el('h2', {}, 'طلب إجازة من اللوحة')),
+          el('p', { class: 'muted' }, 'يُرسل لروم المراجعة مثل طلب /leave — مع فحص رصيد النوع السنوي.'),
+          el('label', { class: 'flabel' }, 'الإداري'), uSel,
+          el('label', { class: 'flabel' }, 'عدد الأيام'), days,
+          el('label', { class: 'flabel' }, 'نوع الإجازة'), tSel,
+          el('label', { class: 'flabel' }, 'السبب'), reason,
+          send),
+        bar.node);
+      drawTypes(); drawReq(); bar.refresh();
     }
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
@@ -16708,6 +17399,8 @@ function pageHidden(r) {
             case 'nagham': return pageNagham(r);
                   case 'rolesend': return pageRoleSend(r);
                         case 'staff': return pageStaff(r);
+      case 'radar': return pageRadar(r);
+      case 'leaves': return pageLeaves(r);
       case 'zajel': return pageZajel(r);
       case 'vent': return pageVent(r);
       case 'tickets': return pageTickets(r);
@@ -18589,8 +19282,6 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 .zj-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .zj-btn { padding: 8px 14px; border-radius: 8px; background: #3a3a41; font-weight: 700; font-size: .85rem; }
 .zj-btn.red { background: #da373c; }
-.stf-online { justify-self: start; padding: 8px 16px; border-radius: 99px; border: 1px solid #14532d; background: rgba(34,197,94,.1); color: #4ade80; font-weight: 700; font-size: .85rem; }
-.stf-group { display: grid; gap: 6px; padding: 14px; border-radius: 14px; border: 1px solid #23242c; }
 `;
 
 
