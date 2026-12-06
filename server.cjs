@@ -983,7 +983,7 @@ const CL_SEC = {
   welcome: 'الترحيب والمغادرة', autoroles: 'الرتب التلقائية', rolepanels: 'الرتب القابلة للأخذ', autoreply: 'الرد التلقائي',
   autoline: 'الخط التلقائي', autoreact: 'التفاعل التلقائي', autotops: 'نظام التوبات', levels: 'نظام المستويات', embeds: 'إيمبد',
   vent: 'نظام الفضفضة', chsync: 'تنظيم القنوات', tempvoice: 'الروم المؤقت', tickets: 'التذاكر', tkshort: 'اختصارات التذاكر',
-  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات',
+  tkemojis: 'إيموجيات التذاكر', apply: 'التقديم', colors: 'نظام الألوان', economy: 'نظام OPS Coin',  rolesmgr: 'إدارة الرتب', staff: 'الطاقم', radar: 'رادار الإدارة', leaves: 'الإجازات', shifts: 'جدول المناوبات',
 };
 const CL_SKIP = new Set(['upload', 'embimg', 'test', 'bg']);
 app.use('/api/guild/:id', (req, res, next) => {
@@ -9922,6 +9922,201 @@ async function onLeaveInteraction(i) {
   }
   const u = await client.users.fetch(x.uid).catch(() => null);
   if (u) u.send(ok ? `✅ تم قبول إجازتك (${x.days} يوم) في سيرفر **${i.guild.name}**.` : `❌ تم رفض طلب إجازتك في سيرفر **${i.guild.name}**.`).catch(() => {});
+}// ---------- جدول المناوبات ----------
+const SHF_DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const SHF_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SHF_ERR = {
+  shf_off: 'جدول المناوبات غير مفعّل.',
+  shf_not_staff: 'هذا الأمر لأعضاء الطاقم فقط.',
+  shf_no_shift: 'ما عندك مناوبة هالأسبوع.',
+  shf_bad: 'طلب التبديل غير صالح.',
+};
+const shfTz = (gid) => {
+  const z = ((db.settings[gid] || {}).shifts || {}).tz;
+  try { new Intl.DateTimeFormat('en', { timeZone: z }); return z; } catch (_) { return 'Asia/Riyadh'; }
+};
+function shfCfg(gid) {
+  const s = (db.settings[gid] || {}).shifts || {};
+  const seen = new Set();
+  const items = arr(s.items).filter((x) => x && Number.isInteger(x.day) && x.day >= 0 && x.day <= 6 && SHF_TIME.test(String(x.from)) && SHF_TIME.test(String(x.to)))
+    .map((x) => {
+      let id = String(x.id || '');
+      if (!/^[a-f0-9]{6,16}$/.test(id) || seen.has(id)) id = newId();
+      seen.add(id);
+      return { id, day: x.day, from: x.from, to: x.to, users: [...new Set(arr(x.users).map(String).filter((u) => SNOW.test(u)))].slice(0, 15), note: String(x.note || '').slice(0, 200) };
+    }).slice(0, 100);
+  const n = parseInt(s.remindMins, 10);
+  return {
+    enabled: !!s.enabled,
+    channel: SNOW.test(String(s.channel || '')) ? String(s.channel) : null,
+    tz: shfTz(gid),
+    remindMins: n >= 0 && n <= 240 ? n : 10,
+    mention: s.mention !== false,
+    priority: !!s.priority,
+    items,
+  };
+}
+const shfNow = (tz) => {
+  const p = {};
+  for (const x of new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(Date.now())) p[x.type] = x.value;
+  return { day: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday), min: parseInt(p.hour, 10) * 60 + parseInt(p.minute, 10) };
+};
+const shfMins = (t) => parseInt(t.slice(0, 2), 10) * 60 + parseInt(t.slice(3), 10);
+// يرجّع المقاطع (يوم، بداية، نهاية) والمناوبة اللي تعدي منتصف الليل بتتقسم ليومين
+function shfSegs(x) {
+  const a = shfMins(x.from), b = shfMins(x.to);
+  if (b > a) return [[x.day, a, b]];
+  if (b === a) return [];
+  return [[x.day, a, 1440], [(x.day + 1) % 7, 0, b]];
+}
+function shfActive(gid) {
+  const c = shfCfg(gid), n = shfNow(c.tz);
+  return c.items.filter((x) => shfSegs(x).some(([d, a, b]) => d === n.day && n.min >= a && n.min < b));
+}
+function shfConflicts(gid) {
+  const c = shfCfg(gid), per = new Map(), out = [];
+  for (const x of c.items) for (const [d, a, b] of shfSegs(x)) for (const u of x.users) {
+    const k = d + ':' + u;
+    (per.get(k) || per.set(k, []).get(k)).push({ id: x.id, a, b });
+  }
+  for (const [k, list] of per) {
+    const [d, u] = k.split(':');
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      if (list[i].id !== list[j].id && list[i].a < list[j].b && list[j].a < list[i].b) out.push({ day: Number(d), uid: u, a: list[i].id, b: list[j].id });
+    }
+  }
+  return out;
+}
+const shfReqs = (gid) => dbk('shiftreqs', gid);
+
+app.get('/api/guild/:id/shifts', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  const staff = (await stfMembers(cg)).map((m) => ({ id: m.id, name: stfName(m) })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
+  res.json({ canManage: info.canManage, channels: textChannels(info.id), staff, cfg: shfCfg(info.id) });
+}));
+app.get('/api/guild/:id/shifts/live', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res); if (!info) return;
+  const cg = client.guilds.cache.get(info.id);
+  await cg.members.fetch().catch(() => {});
+  const c = shfCfg(info.id), n = shfNow(c.tz);
+  const nm = (u) => { const m = cg.members.cache.get(u); return m ? stfName(m) : 'عضو'; };
+  const pad = (v) => String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0');
+  const reqs = Object.values(shfReqs(info.id)).filter((r) => r.status === 'pending').map((r) => ({ id: r.id, from: nm(r.from), to: nm(r.to), day: SHF_DAYS[(c.items.find((x) => x.id === r.shift) || {}).day] || '', at: r.at }));
+  res.json({
+    now: `${SHF_DAYS[n.day]} ${pad(n.min)}`, tz: c.tz,
+    active: shfActive(info.id).map((x) => ({ id: x.id, from: x.from, to: x.to, users: x.users.map((u) => ({ id: u, name: nm(u) })), note: x.note })),
+    conflicts: shfConflicts(info.id).map((x) => ({ day: SHF_DAYS[x.day], name: nm(x.uid) })),
+    requests: reqs,
+  });
+}));
+app.put('/api/guild/:id/shifts', auth, wrap(async (req, res) => {
+  const info = await ctxGuild(req, res, { manage: true }); if (!info) return;
+  const b = (req.body || {}).cfg;
+  if (!b || typeof b !== 'object' || !Array.isArray(b.items) || b.items.length > 100) return res.status(400).json({ error: 'bad_value' });
+  const ch = b.channel ? String(b.channel) : null;
+  if (ch && !textChannels(info.id).some((c) => c.id === ch)) return res.status(400).json({ error: 'bad_channel' });
+  if (b.enabled === true && !ch) return res.status(400).json({ error: 'bad_channel' });
+  const tz = String(b.tz || 'Asia/Riyadh');
+  try { new Intl.DateTimeFormat('en', { timeZone: tz }); } catch (_) { return res.status(400).json({ error: 'bad_value' }); }
+  const n = parseInt(b.remindMins, 10);
+  if (!(n >= 0 && n <= 240)) return res.status(400).json({ error: 'bad_value' });
+  for (const x of b.items) {
+    if (!x || !Number.isInteger(x.day) || x.day < 0 || x.day > 6 || !SHF_TIME.test(String(x.from)) || !SHF_TIME.test(String(x.to)) || x.from === x.to) return res.status(400).json({ error: 'shf_bad_time' });
+    if (arr(x.users).length > 15) return res.status(400).json({ error: 'limit_reached' });
+  }
+  const old = (S(info.id).shifts || {});
+  S(info.id).shifts = { enabled: b.enabled === true, channel: ch, tz, remindMins: n, mention: b.mention !== false, priority: b.priority === true, items: b.items, reminded: old.reminded || {} };
+  S(info.id).shifts = { ...S(info.id).shifts, ...shfCfg(info.id), reminded: old.reminded || {} };
+  dirty = true;
+  res.json({ ok: true, cfg: shfCfg(info.id) });
+}));
+
+// ---------- تذكير قبل البداية ----------
+async function shfSweep(guild) {
+  const c = shfCfg(guild.id);
+  if (!c.enabled || !c.channel || !c.remindMins) return;
+  const ch = guild.channels.cache.get(c.channel);
+  if (!ch || typeof ch.send !== 'function') return;
+  const n = shfNow(c.tz), st = S(guild.id).shifts, done = st.reminded || (st.reminded = {});
+  const stamp = dayKey(Date.now());
+  for (const [k, v] of Object.entries(done)) if (v !== stamp) { delete done[k]; dirty = true; }
+  for (const x of c.items) {
+    if (x.day !== n.day || !x.users.length) continue;
+    const a = shfMins(x.from);
+    if (n.min < a - c.remindMins || n.min >= a || done[x.id] === stamp) continue;
+    done[x.id] = stamp; dirty = true;
+    const list = x.users.map((u) => `<@${u}>`).join(' ');
+    await ch.send({
+      content: c.mention ? list : undefined,
+      embeds: [new EmbedBuilder().setColor(0x2b2d31).setTitle('⏰ تذكير مناوبة')
+        .setDescription(`**المناوبة:** ${SHF_DAYS[x.day]} ${x.from} - ${x.to}\n**المناوبون:** ${list}` + (x.note ? `\n**ملاحظة:** ${x.note}` : '') + `\nبتبدأ بعد ${c.remindMins} دقيقة`)],
+      allowedMentions: c.mention ? { users: x.users } : { parse: [] },
+    }).catch(() => {});
+  }
+}
+
+// ---------- /shifts ----------
+const SHF_CMD = { name: 'shifts', description: 'جدول المناوبات الأسبوعي', dmPermission: false };
+async function onShiftsInteraction(i) {
+  if (!i.guildId) return;
+  const cid = String(i.customId || '');
+  if (i.isChatInputCommand && i.isChatInputCommand() && i.commandName === 'shifts') {
+    const c = shfCfg(i.guildId);
+    if (!c.enabled) return void (await i.reply({ content: '⚠️ ' + SHF_ERR.shf_off, flags: 64 }));
+    const cg = i.guild;
+    const lines = SHF_DAYS.map((d, k) => {
+      const l = c.items.filter((x) => x.day === k).sort((a, b) => a.from.localeCompare(b.from));
+      return l.length ? `**${d}**\n` + l.map((x) => `• ${x.from} - ${x.to}: ${x.users.map((u) => `<@${u}>`).join(' ') || '—'}`).join('\n') : null;
+    }).filter(Boolean);
+    const mine = c.items.filter((x) => x.users.includes(i.user.id));
+    const rows = mine.length ? [{ type: 1, components: [{ type: 3, custom_id: 'shf:pick', placeholder: 'اطلب تبديل مناوبتك...',
+      options: mine.slice(0, 25).map((x) => ({ label: `${SHF_DAYS[x.day]} ${x.from} - ${x.to}`, value: x.id })) }] }] : [];
+    return void (await i.reply({
+      embeds: [new EmbedBuilder().setColor(0x2b2d31).setTitle('🗓️ جدول المناوبات')
+        .setDescription(chunkList(lines, 3800) || 'ما فيه مناوبات.').setFooter({ text: `التوقيت: ${c.tz}` })],
+      components: rows, flags: 64, allowedMentions: { parse: [] },
+    }));
+  }
+  if (!cid.startsWith('shf:')) return;
+  const [, act, a, b] = cid.split(':');
+  const c = shfCfg(i.guildId);
+  if (act === 'pick' && i.isStringSelectMenu()) {
+    const sh = c.items.find((x) => x.id === i.values[0]);
+    if (!sh || !sh.users.includes(i.user.id)) return void (await i.update({ content: '⚠️ ' + SHF_ERR.shf_no_shift, components: [] }));
+    return void (await i.update({ content: 'اختر الزميل اللي بدك يبدّل معك:', components: [{ type: 1, components: [
+      { type: 5, custom_id: `shf:to:${sh.id}`, placeholder: 'اختر عضو...', min_values: 1, max_values: 1 }] }] }));
+  }
+  if (act === 'to' && i.isUserSelectMenu()) {
+    const sh = c.items.find((x) => x.id === a), to = i.values[0];
+    const m = await i.guild.members.fetch(to).catch(() => null);
+    if (!sh || !sh.users.includes(i.user.id) || !m || !stfIs(i.guildId, m) || to === i.user.id) return void (await i.update({ content: '⚠️ ' + SHF_ERR.shf_bad, components: [] }));
+    const id = newId();
+    shfReqs(i.guildId)[id] = { id, shift: sh.id, from: i.user.id, to, at: Date.now(), status: 'pending' };
+    dirty = true;
+    await i.update({ content: '✅ انرسل طلب التبديل للزميل.', components: [] });
+    return void m.send({
+      embeds: [new EmbedBuilder().setColor(0x2b2d31).setTitle('🔄 طلب تبديل مناوبة')
+        .setDescription(`<@${i.user.id}> بدو يبدّل معك مناوبة **${SHF_DAYS[sh.day]} ${sh.from} - ${sh.to}** بسيرفر **${i.guild.name}**`)],
+      components: [{ type: 1, components: [
+        { type: 2, style: 3, custom_id: `shf:ok:${i.guildId}:${id}`, label: 'قبول' },
+        { type: 2, style: 4, custom_id: `shf:no:${i.guildId}:${id}`, label: 'رفض' }] }],
+    }).catch(() => i.followUp({ content: '⚠️ ما قدرت أوصل للزميل (الخاص مسكّر).', flags: 64 }).catch(() => {}));
+  }
+  if ((act === 'ok' || act === 'no') && i.isButton()) {
+    const gid = a, r = (dbr('shiftreqs', gid) || {})[b];
+    if (!r || r.status !== 'pending') return void (await i.update({ content: 'هذا الطلب تمت معالجته.', embeds: [], components: [] }));
+    if (i.user.id !== r.to) return void (await i.reply({ content: '⚠️ هذا الطلب مو موجّه إلك.', flags: 64 }));
+    const st = S(gid).shifts, sh = arr(st && st.items).find((x) => x.id === r.shift);
+    if (act === 'ok' && sh && arr(sh.users).includes(r.from)) {
+      sh.users = [...new Set(sh.users.map((u) => (u === r.from ? r.to : u)))];
+      r.status = 'accepted';
+    } else r.status = act === 'ok' ? 'expired' : 'rejected';
+    dirty = true;
+    await i.update({ content: r.status === 'accepted' ? '✅ تم قبول التبديل.' : r.status === 'rejected' ? '❌ تم رفض التبديل.' : '⚠️ المناوبة تغيّرت.', embeds: [], components: [] });
+    const u = await client.users.fetch(r.from).catch(() => null);
+    if (u) u.send(r.status === 'accepted' ? `✅ <@${r.to}> وافق على تبديل المناوبة.` : `❌ التبديل ما تم (${r.status === 'rejected' ? 'رُفض' : 'المناوبة تغيّرت'}).`).catch(() => {});
+  }
 }
 async function staffSweep() {
   if (!client || !botReady) return;
@@ -9933,6 +10128,7 @@ async function staffSweep() {
       const rc = radarCfg(guild.id), done = dbk('radardone', guild.id);
       if (rc.digestChannel && hour === rc.digestHour && done.day !== day) { done.day = day; dirty = true; await radarDigest(guild); }
       await leaSweep(guild);
+            await shfSweep(guild);
     } catch (e) { console.error('[staff]', e.message); }
   }
 }
@@ -9940,11 +10136,13 @@ function attachStaff(client) {
   if (!client) return;
   client.once(Events.ClientReady, async (c) => {
     try { await c.application.commands.create(LEA_CMD); } catch (e) { console.error('[leave] register:', e.message); }
+        try { await c.application.commands.create(SHF_CMD); } catch (e) { console.error('[shifts] register:', e.message); }
     staffSweep().catch(() => {});
   });
   client.on(Events.InteractionCreate, (i) => { onLeaveInteraction(i).catch((e) => console.error('[leave]', e.message)); });
+    client.on(Events.InteractionCreate, (i) => { onShiftsInteraction(i).catch((e) => console.error('[shifts]', e.message)); });
 }
-setInterval(() => staffSweep().catch(() => {}), 60000);
+setInterval(() => staffSweep().catch(() => {}), 30000);
 app.listen(PORT, () => console.log(`OPS COIN site running on http://localhost:${PORT}`));
 
 async function onChannelSync(msg) {
@@ -15991,6 +16189,7 @@ const getLists = async () => {
         { id: 'radar', label: 'رادار الإدارة', ic: 'radar', href: `${base}/radar` },
         { id: 'staff', label: 'الطاقم', ic: 'users', href: `${base}/staff` },
         { id: 'leaves', label: 'الإجازات', ic: 'palm', href: `${base}/leaves` },
+                { id: 'shifts', label: 'جدول المناوبات', ic: 'clock', href: `${base}/shifts` },
       ] },
       { id: 'welcome', label: 'الترحيب والمغادرة', ic: 'userplus', href: `${base}/welcome` },
       { id: 'autoroles', label: 'الرتب التلقائية', ic: 'userplus', href: `${base}/autoroles` },
@@ -17370,6 +17569,159 @@ function pageHidden(r) {
     put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
     load();
     return box;
+  }  // ---------------- جدول المناوبات ----------------
+  Object.assign(ERRS, {
+    shf_bad_time: 'وقت المناوبة غير صالح (HH:MM) والبداية لازم تختلف عن النهاية.',
+  });
+  function pageShifts(r) {
+    const gid = r.gid;
+    const box = el('div', { class: 'page' });
+    const fl = flasher();
+    const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const TZ = ['Asia/Riyadh', 'Asia/Amman', 'Asia/Dubai', 'Asia/Kuwait', 'Asia/Baghdad', 'Africa/Cairo', 'Europe/Istanbul', 'UTC'];
+    let d = null, cfg = null, base = null, bar = null, live = null;
+    const openSet = new Set();
+    const dirty = () => JSON.stringify(cfg) !== JSON.stringify(base);
+    const touch = () => bar && bar.refresh();
+    const liveBox = el('div', {}), confBox = el('div', {}), reqBox = el('div', {});
+
+    async function load() {
+      try { d = await api(`/api/guild/${gid}/shifts`); } catch (e) { put(box, errorBox(load)); return; }
+      cfg = clone(d.cfg); base = clone(d.cfg);
+      build();
+    }
+    async function loadLive() {
+      put(liveBox, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+      try { live = await api(`/api/guild/${gid}/shifts/live`); } catch (e) { put(liveBox, errorBox(loadLive)); return; }
+      drawLive();
+    }
+    async function save() {
+      try {
+        const j = await apiSend('PUT', `/api/guild/${gid}/shifts`, { cfg });
+        cfg = clone(j.cfg); base = clone(j.cfg);
+        fl.show('تم حفظ الإعدادات ✅');
+        build();
+      } catch (e) { fl.show(errText(e), false); }
+    }
+    const empty = (ic, t) => el('div', { class: 'empty boxed' }, icon(ic), el('p', {}, t));
+    function drawLive() {
+      const refresh = el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'تحديث', onclick: loadLive }, icon('refresh'));
+      put(liveBox, el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' }, el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('clock')), el('h2', {}, 'المناوب الحين')), refresh),
+        el('p', { class: 'muted' }, 'حسب آخر جدول محفوظ'),
+        el('p', { class: 'muted' }, `الحين: ${live.now} (${live.tz})`),
+        live.active.length
+          ? live.active.map((x) => el('div', { class: 'lrow' },
+              el('span', { class: 'nm', style: 'white-space:normal' }, `${x.from} - ${x.to}`, el('small', { class: 'muted' }, x.users.map((u) => u.name).join('، ') || '—')),
+              x.note ? el('span', { class: 'mbadge' }, x.note) : null))
+          : empty('clock', 'ما فيه مناوبة شغالة الحين.')));
+      put(confBox, el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' }, el('div', { class: 'phd' }, el('span', { class: 'hbox orange' }, icon('alert')), el('h2', {}, 'تعارضات المناوبات')), refresh.cloneNode(true)),
+        el('p', { class: 'muted' }, 'نفس العضو في مناوبتين متداخلتين بنفس اليوم'),
+        live.conflicts.length
+          ? live.conflicts.map((x) => el('div', { class: 'lrow' }, icon('alert', 'goldc'), el('span', { class: 'nm' }, `${x.name} — ${x.day}`)))
+          : empty('checkcircle', 'ما فيه تعارضات.')));
+      confBox.querySelector('button').addEventListener('click', loadLive);
+      put(reqBox, el('section', { class: 'panelc' },
+        el('div', { class: 'rowbar' }, el('div', { class: 'phd' }, el('span', { class: 'hbox blue' }, icon('swap')), el('h2', {}, 'طلبات التبديل'))),
+        el('p', { class: 'muted' }, 'زر التبديل في /shifts بديسكورد — القبول يبدّل المناوب بالجدول'),
+        live.requests.length
+          ? live.requests.map((x) => el('div', { class: 'lrow' }, icon('swap', 'goldc'), el('span', { class: 'nm' }, `${x.from} ← ${x.to}`, el('small', { class: 'muted' }, x.day)), el('span', { class: 'stbadge warn' }, 'قيد الانتظار')))
+          : empty('swap', 'ما فيه طلبات تبديل.')));
+    }
+
+    function build() {
+      const ro = !d.canManage;
+      const sw = toggle(cfg.enabled, (v) => { cfg.enabled = v; touch(); }, ro);
+      sw.classList.add('green');
+      const mention = toggle(cfg.mention, (v) => { cfg.mention = v; touch(); }, ro);
+      mention.classList.add('green');
+      const prio = toggle(cfg.priority, (v) => { cfg.priority = v; touch(); }, ro);
+      prio.classList.add('green');
+
+      const chSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'روم التذكير' },
+        el('option', { value: '' }, '— بدون —'),
+        d.channels.map((c) => el('option', { value: c.id, selected: c.id === cfg.channel }, '# ' + c.name)));
+      chSel.addEventListener('change', () => { cfg.channel = chSel.value || null; touch(); });
+      const tzSel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'المنطقة الزمنية' },
+        (TZ.includes(cfg.tz) ? TZ : [cfg.tz, ...TZ]).map((z) => el('option', { value: z, selected: z === cfg.tz }, z)));
+      tzSel.addEventListener('change', () => { cfg.tz = tzSel.value; touch(); });
+      const rem = el('input', { class: 'inp', type: 'number', min: 0, max: 240, value: cfg.remindMins, disabled: ro, 'aria-label': 'التذكير قبل البداية' });
+      rem.addEventListener('input', () => { const v = parseInt(rem.value, 10); if (v >= 0 && v <= 240) { cfg.remindMins = v; touch(); } });
+
+      // ---- المناوبات ----
+      const listBox = el('div', { class: 'stack' });
+      const addBtn = el('button', { class: 'addbox', type: 'button', disabled: ro || cfg.items.length >= 100, onclick: () => {
+        const x = { id: rndId(), day: 0, from: '18:00', to: '22:00', users: [], note: '' };
+        cfg.items.push(x); openSet.add(x.id); drawList(); touch();
+      } }, icon('plus'), '+ إضافة مناوبة');
+      const timeIn = (x, key, label) => {
+        const i = el('input', { class: 'inp', type: 'time', value: x[key], disabled: ro, 'aria-label': label });
+        i.addEventListener('input', () => { if (/^\d{2}:\d{2}$/.test(i.value)) { x[key] = i.value; touch(); head(x); } });
+        return i;
+      };
+      const heads = new Map();
+      const head = (x) => { const h = heads.get(x.id); if (h) h.textContent = `${DAYS[x.day]} ${x.from}–${x.to}`; };
+      const card = (x, i) => {
+        const open = openSet.has(x.id);
+        const body = el('div', { class: 'cbody' + (open ? '' : ' hidden') });
+        const title = el('b', {}); heads.set(x.id, title); head(x);
+        const daySel = el('select', { class: 'sel full', disabled: ro, 'aria-label': 'اليوم' },
+          DAYS.map((n, k) => el('option', { value: String(k), selected: k === x.day }, n)));
+        daySel.addEventListener('change', () => { x.day = Number(daySel.value); head(x); touch(); });
+        const note = el('input', { class: 'inp', type: 'text', maxlength: 200, placeholder: 'تغطية التكتات', disabled: ro, 'aria-label': 'ملاحظة' });
+        note.value = x.note;
+        note.addEventListener('input', () => { x.note = note.value; touch(); });
+        const lbl = (t) => el('label', { class: 'flabel' }, t);
+        put(body,
+          lbl('اليوم'), daySel,
+          lbl('من'), timeIn(x, 'from', 'من'), el('small', { class: 'fine start' }, 'HH:MM'),
+          lbl('إلى'), timeIn(x, 'to', 'إلى'), el('small', { class: 'fine start' }, 'HH:MM'),
+          lbl('المناوبون (حتى 15)'),
+          multiPick(d.staff, x.users, 'اختر أعضاء...', ro, (v) => { x.users = v.slice(0, 15); touch(); }),
+          lbl('ملاحظة (اختياري)'), note);
+        const flip = () => { if (openSet.has(x.id)) openSet.delete(x.id); else openSet.add(x.id); body.classList.toggle('hidden', !openSet.has(x.id)); chev.classList.toggle('up', openSet.has(x.id)); };
+        const chev = icon('chevron', 'chev' + (open ? ' up' : ''));
+        return el('section', { class: 'ccard' },
+          el('div', { class: 'chead', role: 'button', tabindex: '0', onclick: flip, onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flip(); } } },
+            el('button', { class: 'btn ghost small danger', type: 'button', disabled: ro,
+              onclick: (e) => { e.stopPropagation(); cfg.items.splice(i, 1); openSet.delete(x.id); drawList(); touch(); } }, 'حذف'),
+            chev, el('div', { class: 'ctitle' }, title)),
+          body);
+      };
+      const drawList = () => {
+        addBtn.disabled = ro || cfg.items.length >= 100;
+        put(listBox, cfg.items.length ? cfg.items.map(card) : empty('shield', 'القائمة فاضية. أضف أول عنصر 👇'));
+      };
+
+      bar = saveBar(dirty, save, () => { cfg = clone(base); build(); });
+      put(box,
+        el('p', { class: 'eyebrow' }, 'الأنظمة ‹ إدارة الطاقم'),
+        el('h1', { class: 'greet' }, 'جدول المناوبات'),
+        el('p', { class: 'lead' }, 'مناوبات أسبوعية للطاقم مع تذكير قبل البداية وأمر /shifts'),
+        fl,
+        ro ? el('div', { class: 'notice show' }, 'تحتاج صلاحية إدارة السيرفر لتعديل هذه الإعدادات.') : null,
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('clock')), el('h2', {}, 'الإعدادات')),
+          el('p', { class: 'muted' }, 'جدول أسبوعي للطاقم. البوت يذكّر المناوبين قبل البداية، والكل يشوف الجدول بأمر /shifts.'),
+          el('div', { class: 'bhv' }, el('b', {}, 'تفعيل جدول المناوبات'), sw),
+          el('label', { class: 'flabel' }, 'روم التذكير'), chSel,
+          el('label', { class: 'flabel' }, 'المنطقة الزمنية'), tzSel,
+          el('label', { class: 'flabel' }, 'التذكير قبل البداية'), rem,
+          el('small', { class: 'muted' }, '0 = بدون تذكير'),
+          el('div', { class: 'bhv' }, el('b', {}, 'منشن المناوبين في التذكير'), mention),
+          el('div', { class: 'bhv' }, el('div', {}, el('b', {}, 'أولوية المناوبين في استلام التكتات'), el('small', { class: 'muted' }, 'يعرض المناوب الحين بالرادار')), prio)),
+        liveBox, confBox, reqBox,
+        el('section', { class: 'panelc' },
+          el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('doc')), el('h2', {}, 'المناوبات')),
+          el('p', { class: 'muted' }, 'الوقت بصيغة 24 ساعة (مثل 18:00). لو النهاية قبل البداية، المناوبة تكمل لليوم اللي بعده.'),
+          listBox, addBtn),
+        bar.node);
+      drawList(); bar.refresh(); loadLive();
+    }
+    put(box, el('p', { class: 'muted center' }, 'جاري التحميل...'));
+    load();
+    return box;
   }
   function guildPage(r) {
     switch (r.page) {
@@ -17401,6 +17753,7 @@ function pageHidden(r) {
                         case 'staff': return pageStaff(r);
       case 'radar': return pageRadar(r);
       case 'leaves': return pageLeaves(r);
+            case 'shifts': return pageShifts(r);
       case 'zajel': return pageZajel(r);
       case 'vent': return pageVent(r);
       case 'tickets': return pageTickets(r);
