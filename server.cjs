@@ -7878,8 +7878,18 @@ async function tkOpen(i, optId, reason, slot = 1) {
     };
     st.rooms[ch.id] = room;
     dirty = true;
-    const m = await tkPost(ch.id, tkTicketBody(room, i.user, true, guild.id), room.snap.image);
-    room.msg = m.id;
+    let m = null;
+    try {
+      m = await tkPost(ch.id, tkTicketBody(room, i.user, true, guild.id), room.snap.image);
+    } catch (e) {
+      console.error('[ticket] send failed:', JSON.stringify(e.rawError || e.message));
+      m = await client.rest.post(Routes.channelMessages(ch.id), { body: {
+        content: `<@${i.user.id}> ${roles.map((r) => `<@&${r}>`).join(' ')}\n**${opt.name}**\n${opt.message || ''}`.slice(0, 2000),
+        allowed_mentions: { users: [i.user.id], roles },
+        components: tkControls(room, guild.id),
+      } }).catch((e2) => { console.error('[ticket] fallback failed:', JSON.stringify(e2.rawError || e2.message)); return null; });
+    }
+    if (m) room.msg = m.id;
     await reply(`✅ تم فتح تذكرتك: <#${ch.id}>`);
   } finally { tkBusy.delete(i.user.id); }
 }
