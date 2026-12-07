@@ -17154,14 +17154,14 @@ const getLists = async () => {
         { id: 'apply-forms', label: 'نماذج التقديم', ic: 'clipboardList', href: `${base}/apply-forms` },
         { id: 'apply', label: 'نظام التقديم', ic: 'clipboardCheck', href: `${base}/apply` },
       ] },{ id: 'staffsys', label: 'إدارة الطاقم', ic: 'staff', children: [
-        { id: 'radar', label: 'رادار الإدارة', ic: 'radar', href: `${base}/radar` },
-        { id: 'staff', label: 'الطاقم', ic: 'users', href: `${base}/staff` },
-        { id: 'leaves', label: 'الإجازات', ic: 'palm', href: `${base}/leaves` },
-                { id: 'shifts', label: 'جدول المناوبات', ic: 'clock', href: `${base}/shifts` },
-                        { id: 'approvals', label: 'مركز الموافقات', ic: 'checkcircle', href: `${base}/approvals` },
-        { id: 'tasks', label: 'مهام الفريق', ic: 'clipboardCheck', href: `${base}/tasks` },
-        { id: 'board', label: 'لوحة الفريق', ic: 'chat', href: `${base}/board` },
-      ] },
+  { id: 'radar', label: 'رادار الإدارة', ic: 'radar', href: `${base}/radar`, badge: 'جديد' },
+  { id: 'staff', label: 'الطاقم', ic: 'users', href: `${base}/staff`, badge: 'جديد' },
+  { id: 'leaves', label: 'الإجازات', ic: 'palm', href: `${base}/leaves`, badge: 'جديد' },
+  { id: 'shifts', label: 'جدول المناوبات', ic: 'clock', href: `${base}/shifts`, badge: 'جديد' },
+  { id: 'approvals', label: 'مركز الموافقات', ic: 'checkcircle', href: `${base}/approvals`, badge: 'جديد' },
+  { id: 'tasks', label: 'مهام الفريق', ic: 'clipboardCheck', href: `${base}/tasks`, badge: 'جديد' },
+  { id: 'board', label: 'لوحة الفريق', ic: 'chat', href: `${base}/board`, badge: 'جديد' },
+] },
             { id: 'temprole', label: 'الرتب المؤقتة', ic: 'clock', href: `${base}/temprole`, badge: 'جديد' },
                   { id: 'sticky', label: 'الرسائل المثبّتة', ic: 'tag', href: `${base}/sticky`, badge: 'جديد' },
                   { id: 'afk', label: 'AFK', ic: 'moon', href: `${base}/afk`, badge: 'جديد' },
@@ -21826,6 +21826,8 @@ body.has-savebar .dmain { padding-bottom: 150px; }
   .cbody, .mp-list, .cbody.hidden, .mp-list.hidden { transition: none; }
   .emopop { animation: none; }
 }
+  .msubitem .badge { background: #fff; color: #000; border-color: #fff; font-weight: 800; font-size: .7rem; padding: 2px 10px; animation: newpulse 2s ease-in-out infinite; }
+  .msubitem .badge { margin-inline-start: 8px; }
 `;
 
 
