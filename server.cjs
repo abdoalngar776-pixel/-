@@ -3454,6 +3454,7 @@ const CMD_EMO_ITEMS = [
     ['afk_on', 'AFK: دخول الغياب', '💤'],
   ['afk_off', 'AFK: رسالة العودة', '👋'],
   ['afk_ping', 'AFK: تنبيه المنشن', '🌙'],
+  ['afk_deny', 'AFK: ممنوع إدخال شخص', '🚫'],
 ];// يضيف تلقائياً كل إيموجي موجود بكود البوت لقائمة الإيموجيات
 {
   const norm = (s) => s.replace(/\uFE0F/g, '');
@@ -10878,6 +10879,13 @@ async function onAfk(msg) {
 
   // كلمة AFK (أو اختصار)
   if (first === 'afk' || cfg.shortcuts.includes(first)) {
+    // ممنوع إدخال شخص آخر بالـ AFK
+    if (msg.mentions.users.size || words.slice(1).some((w) => /^<@!?\d{15,25}>$/.test(w) || /^\d{15,25}$/.test(w))) {
+      const E0 = cmdEmojis();
+      return void (await afkSend(msg.channelId, afkBody(
+        `## ${E0.afk_deny || '🚫'} ممنوع إدخال شخص إلى وضع AFK`,
+        'وضع الغياب يفعّله العضو بنفسه فقط، ما بتقدر تدخّل حدا غيرك.'), msg.id, cfg.seconds));
+    }
     const reason = words.slice(1).join(' ').trim();
     if (reason) return void (await afkEnter(msg.guild, msg.channelId, msg.author, reason, msg.id));
     const name = msg.member ? msg.member.displayName : msg.author.username;
