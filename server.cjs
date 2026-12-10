@@ -754,6 +754,10 @@ app.get('/dashboard', (req, res) => {
   res.type('html').send(DASH_HTML.replace(/__SITE__/g, SITE_URL));
 });
 app.get('/soon', (req, res) => res.redirect('/dashboard'));
+app.get('/games', (req, res) => {
+  if (!req.session.user) return res.redirect('/');
+  res.type('html').send(GAMES_HTML);
+});
 
 app.get('/api/config', (req, res) => res.json({ supportUrl: SUPPORT_URL, loggedIn: Boolean(req.session.user) }));
 
@@ -21836,6 +21840,12 @@ body.has-savebar .dmain { padding-bottom: 150px; }
 }
   .msubitem .badge { background: #fff; color: #000; border-color: #fff; font-weight: 800; font-size: .7rem; padding: 2px 10px; animation: newpulse 2s ease-in-out infinite; }
   .msubitem .badge { margin-inline-start: 8px; }
+  .hbtn.game {
+  background: linear-gradient(135deg, #8b7cff, #5b3fd6 55%, #2a1b5e);
+  color: #fff; border: 1px solid #a89bff; cursor: pointer;
+  box-shadow: 0 0 26px rgba(139,124,255,.45);
+}
+.hbtn.game:hover { box-shadow: 0 0 38px rgba(139,124,255,.75); }
 `;
 
 
@@ -21858,7 +21868,7 @@ const INDEX_HTML = `<!doctype html>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
 </head>
-<script>window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); window.__dp = e; });</script>
+
 <body data-page="landing">
   <header class="topbar">
     <div class="brand">
@@ -21873,10 +21883,10 @@ const INDEX_HTML = `<!doctype html>
       <p class="hero-desc">OPS System هو بوت ديسكورد عربي متكامل: حماية ضد التخريب (Anti-Nuke)، نظام تذاكر، أوامر إدارية، لوقات مفصلة، ترحيب بالصور، مستويات، واقتصاد داخلي، كله من لوحة تحكم سهلة.</p>
       <div id="notice" class="notice" role="alert">تعذّر تسجيل الدخول. حاول مرة أخرى.</div>
       <div class="hero-btns">
-        <button class="hbtn solid" id="installTop" type="button" style="cursor:pointer;display:none">⬇ ثبّت التطبيق أولاً</button>
+        <button class="hbtn game" id="gameBtn" type="button">🎮 <span id="gameT">تفعيل نظام الألعاب</span></button>
         <a class="hbtn solid" id="enterBtn" href="/login"><i class="boltbadge"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg></i><span class="bt"><span id="enterT">تفعيل النظام</span></span></a>
         <a class="hbtn line" href="#explore">↓ استكشاف</a>
-        <button class="hbtn line" id="installHome" type="button" style="cursor:pointer">⬇ تثبيت OPS System</button>
+        
       </div>
     </div>
   </section>
@@ -21901,57 +21911,60 @@ const INDEX_HTML = `<!doctype html>
   (function(){if(!window.chatbase||window.chatbase("getState")!=="initialized"){window.chatbase=(...arguments)=>{if(!window.chatbase.q){window.chatbase.q=[]}window.chatbase.q.push(arguments)};window.chatbase=new Proxy(window.chatbase,{get(target,prop){if(prop==="q"){return target.q}return(...args)=>target(prop,...args)}})}const onLoad=function(){const script=document.createElement("script");script.src="https://www.chatbase.co/embed.min.js";script.id="2-OQa7Y4SpHBj5SjNjK-F";script.domain="www.chatbase.co";document.body.appendChild(script)};if(document.readyState==="complete"){onLoad()}else{window.addEventListener("load",onLoad)}})();
   </script>
   <script>
-  if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });
-  (function () {
-    var btns = [document.getElementById('installHome'), document.getElementById('installTop')].filter(Boolean);
-    var dp = window.__dp || null;
-    var standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-    var ua = navigator.userAgent;
-    var ios = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    var android = /android/i.test(ua);
-    if (standalone) { btns.forEach(function (b) { b.style.display = 'none'; }); return; }
-
-    var show = function () { btns.forEach(function (b) { b.style.display = 'inline-flex'; }); };
-    show();
-
-    window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); dp = e; window.__dp = e; show(); });
-    window.addEventListener('appinstalled', function () { btns.forEach(function (b) { b.style.display = 'none'; }); });
-
-    function help() {
-      var m = document.createElement('div');
-      m.style.cssText = 'position:fixed;inset:0;z-index:999;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.75);backdrop-filter:blur(6px)';
-      var steps = ios
-        ? ['اضغط زر المشاركة (Share) ⬆️ بالأسفل (بمتصفح سفاري)', 'اختر «إضافة إلى الشاشة الرئيسية»', 'اضغط «إضافة»']
-        : android
-          ? ['اضغط ⋮ (القائمة) بأعلى المتصفح', 'اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية»']
-          : ['اضغط أيقونة التثبيت ⊕ بشريط العنوان (كروم/إيدج)', 'أو من القائمة ⋮ ← «تثبيت OPS System»'];
-      m.innerHTML = '<div style="width:min(420px,100%);background:#0e0e12;border:1px solid #2a2b33;border-radius:26px;padding:28px 24px;text-align:center;color:#fff;font-family:Cairo,sans-serif;display:grid;gap:14px">' +
-        '<h3 style="font-size:1.3rem">تثبيت OPS System</h3>' +
-        '<ol style="text-align:start;line-height:2.2;padding-inline-start:22px;color:#c9ccd6">' + steps.map(function (s) { return '<li>' + s + '</li>'; }).join('') + '</ol>' +
-        (ios ? '<small style="color:#fbbf24">ملاحظة: على الآيفون لازم تفتح الموقع من سفاري.</small>' : '') +
-        '<button id="cmClose" style="height:50px;border-radius:16px;border:0;background:#fff;color:#000;font:800 1rem Cairo,sans-serif;cursor:pointer">تمام</button></div>';
-      document.body.appendChild(m);
-      m.addEventListener('click', function (e) { if (e.target === m || e.target.id === 'cmClose') m.remove(); });
-    }
-
-    function install() {
-      if (dp) {
-        dp.prompt();
-        dp.userChoice.finally(function () { dp = null; window.__dp = null; });
-      } else help();
-    }
-    btns.forEach(function (b) { b.addEventListener('click', install); });
-
-    // قبل التفعيل: ظهّر زر "ثبّت التطبيق أولاً" لو المستخدم لسا ما دخل
-    var top = document.getElementById('installTop'), enter = document.getElementById('enterBtn');
-    if (top && enter && !enter.classList.contains('entered')) top.style.display = 'inline-flex';
-    else if (top) top.style.display = 'none';
-  })();
-  </script>
+  <script>
+if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });
+(function () {
+  var b = document.getElementById('gameBtn');
+  if (!b) return;
+  function popup() {
+    var m = document.createElement('div');
+    m.style.cssText = 'position:fixed;inset:0;z-index:999;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.75);backdrop-filter:blur(6px)';
+    m.innerHTML = '<div style="width:min(420px,100%);background:#0e0e12;border:1px solid #5b3fd6;border-radius:26px;padding:28px 24px;text-align:center;color:#fff;font-family:Cairo,sans-serif;display:grid;gap:14px;box-shadow:0 0 40px rgba(91,63,214,.45)">' +
+      '<h3 style="font-size:1.3rem">🎮 نظام الألعاب</h3>' +
+      '<p style="color:#c9ccd6;line-height:2">سيتم فتح هذا القسم بتاريخ <b>2027/1/1</b></p>' +
+      '<button id="gmClose" style="height:50px;border-radius:16px;border:0;background:linear-gradient(135deg,#8b7cff,#5b3fd6);color:#fff;font:800 1rem Cairo,sans-serif;cursor:pointer">تمام</button></div>';
+    document.body.appendChild(m);
+    m.addEventListener('click', function (e) { if (e.target === m || e.target.id === 'gmClose') m.remove(); });
+  }
+  b.addEventListener('click', popup);
+  // لما يكون مسجل دخول: غيّر النص لـ "دخول نظام الألعاب"
+  fetch('/api/config').then(function (r) { return r.json(); }).then(function (c) {
+    if (c.loggedIn) document.getElementById('gameT').textContent = 'دخول نظام الألعاب';
+  }).catch(function () {});
+})();
+</script>
   <script src="/app.js"></script>
 </body>
 </html>`;
-
+const GAMES_HTML = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>نظام الألعاب — OPS System</title>
+  <link rel="icon" href="/icon-192.png">
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root { --p1: #2a1b5e; --p2: #5b3fd6; --p3: #8b7cff; }
+    * { box-sizing: border-box; margin: 0; }
+    body {
+      min-height: 100vh; font-family: Cairo, sans-serif; color: #fff;
+      background: radial-gradient(ellipse at 50% 0%, #2a1b5e 0%, #0b0716 60%);
+    }
+    .gtop { display: flex; align-items: center; justify-content: space-between; padding: 18px 28px; border-bottom: 1px solid rgba(139,124,255,.25); }
+    .gtop a { color: var(--p3); text-decoration: none; font-weight: 800; }
+    main { width: min(1000px, 100% - 28px); margin: 40px auto; display: grid; gap: 18px; }
+    h1 { font-size: 2rem; background: linear-gradient(90deg, var(--p3), #fff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  </style>
+</head>
+<body>
+  <header class="gtop"><b>🎮 OPS GAMES</b><a href="/dashboard">← الداشبورد</a></header>
+  <main>
+    <h1>نظام الألعاب</h1>
+    <!-- هون بنضيف الخيارات لاحقاً -->
+  </main>
+</body>
+</html>`;
 const DASH_HTML = `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -21987,46 +22000,10 @@ const DASH_HTML = `<!doctype html>
       <img class="brand-logo" src="/logo.png" alt="OPS" title="تحديث الصفحة" role="button" tabindex="0" onclick="location.reload()" onkeydown="if(event.key==='Enter')location.reload()">
     </div>
     <div style="display:flex;gap:10px;align-items:center">
-      <button id="installBtn" type="button" style="display:none;height:46px;padding:0 18px;border-radius:23px;border:1px solid #fff;background:#fff;color:#000;font:800 .9rem Cairo,sans-serif;cursor:pointer">ثبّت التطبيق</button>
+      
       <button id="pushBtn" type="button" style="display:none;height:46px;padding:0 18px;border-radius:23px;border:1px solid #fff;background:transparent;color:#fff;font:800 .9rem Cairo,sans-serif;cursor:pointer">🔔 فعّل الإشعارات</button>
-      <script>
-      (function () {
-        var b = document.getElementById('pushBtn');
-        if (!b || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
-        function u8(s) {
-          var p = '='.repeat((4 - s.length % 4) % 4), r = (s + p).replace(/-/g, '+').replace(/_/g, '/'), raw = atob(r), o = new Uint8Array(raw.length);
-          for (var i = 0; i < raw.length; i++) o[i] = raw.charCodeAt(i);
-          return o;
-        }
-        async function subscribe(perm) {
-          if (perm !== 'granted') throw new Error('denied');
-          var j = await (await fetch('/api/push/key')).json();
-          if (!j.key) throw new Error('off');
-          var reg = await navigator.serviceWorker.register('/sw.js');
-          await navigator.serviceWorker.ready;
-          var s = await reg.pushManager.getSubscription();
-          if (!s) s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: u8(j.key) });
-          var r = await fetch('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sub: s.toJSON() }) });
-          if (!r.ok) throw new Error('save');
-        }
-        if (Notification.permission === 'granted') { subscribe('granted').catch(function () {}); return; }
-        if (Notification.permission === 'denied') return;
-        b.style.display = 'inline-block';
-        b.addEventListener('click', function () {
-          Notification.requestPermission().then(subscribe).then(function () {
-            b.style.display = 'none';
-            alert('تم تفعيل الإشعارات ✅');
-          }).catch(function (err) {
-            var m = String((err && err.message) || err);
-            alert(m === 'off' ? 'السيرفر ما عنده مفاتيح VAPID أو مكتبة web-push مو مثبتة.'
-              : m === 'denied' ? 'ما انسمح بالإشعارات. اضغط القفل جنب الرابط ← الإشعارات ← سماح.'
-              : m === 'save' ? 'فشل حفظ الاشتراك بالسيرفر.'
-              : 'خطأ: ' + m);
-          });
-        });
-      })();
-      </script>
-      <script>window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); window.__dp = e; });</script>
+      
+      
       <button id="burger" class="burger" type="button" aria-label="القائمة"></button>
     </div>
     <script>
