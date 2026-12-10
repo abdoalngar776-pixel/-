@@ -756,7 +756,11 @@ app.get('/dashboard', (req, res) => {
 app.get('/soon', (req, res) => res.redirect('/dashboard'));
 app.get('/games', (req, res) => {
   if (!req.session.user) return res.redirect('/');
-  res.type('html').send(GAMES_HTML.replace(/__GBG__/g, GAMES_BG).replace(/__GLOGO__/g, GAMES_LOGO));
+  const gv = (k) => { const f = gmFile(k); return f ? fs.statSync(f).mtimeMs : 0; };
+  const bgV = gv('bg'), lgV = gv('logo');
+  res.type('html').send(GAMES_HTML
+    .replace(/__GBG__/g, bgV ? '/games-img/bg?v=' + Math.floor(bgV) : GAMES_BG)
+    .replace(/__GLOGO__/g, lgV ? '/games-img/logo?v=' + Math.floor(lgV) : GAMES_LOGO));
 });
 
 app.get('/api/config', (req, res) => res.json({ supportUrl: SUPPORT_URL, loggedIn: Boolean(req.session.user) }));
@@ -15983,6 +15987,37 @@ const getLists = async () => {
               el('button', { class: 'btn ghost small', type: 'button', disabled: list.length >= 50, onclick: () => { list.push({ id: rndId(), trigger: '', text: '', image: '', color: '#ffffff', enabled: true }); draw(); } }, icon('plus'), 'إضافة إيمبد'),
               el('button', { class: 'btn primary small', type: 'button', onclick: save }, icon('save'), 'حفظ')));
           draw();
+        })();        // ===== صور نظام الألعاب (خلفية + لوقو) — للمالك =====
+        const gamesImgBox = el('div', { class: 'stack' });
+        (async () => {
+          let st;
+          try { st = await api('/api/owner/games-img'); } catch (_) { return; }
+          const draw = () => put(gamesImgBox,
+            el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('gamepad')),
+              el('div', {}, el('h2', {}, 'صور نظام الألعاب'), el('small', { class: 'muted' }, 'خلفية ولوقو صفحة الألعاب (/games)'))),
+            [['bg', 'خلفية الألعاب'], ['logo', 'لوقو الألعاب']].map(([kind, label]) => {
+              const file = el('input', { type: 'file', accept: IMG_OK.join(','), class: 'hidden' });
+              file.addEventListener('change', async () => {
+                const f = file.files[0]; file.value = '';
+                if (!f) return;
+                try {
+                  const image = await readImage(f, 8);
+                  await apiSend('POST', `/api/owner/games-img/${kind}`, { image });
+                  st[kind] = Date.now(); draw(); fl.show('تم رفع ' + label + ' ✅');
+                } catch (e) { fl.show(`${errText(e)} (الحد الأقصى 8MB)`, false); }
+              });
+              return el('div', { class: 'bhv' },
+                el('div', { class: 'mrow' },
+                  st[kind] ? el('img', { class: 'upprev', src: `/games-img/${kind}?v=${Math.floor(st[kind])}`, alt: '', style: 'max-height:64px;max-width:110px' }) : el('span', { class: 'hbox gold' }, icon('image')),
+                  el('b', {}, label)),
+                el('div', { class: 'btnrow' }, file,
+                  el('button', { class: 'btn ghost small', type: 'button', onclick: () => file.click() }, icon('upload'), st[kind] ? 'تغيير' : 'رفع صورة'),
+                  st[kind] ? el('button', { class: 'btn ghost small danger', type: 'button', onclick: async () => {
+                    try { await apiSend('DELETE', `/api/owner/games-img/${kind}`); st[kind] = 0; draw(); fl.show('تم الحذف'); }
+                    catch (e) { fl.show(errText(e), false); }
+                  } }, icon('trash'), 'حذف') : null));
+            }));
+          draw();
         })();
         const sendBtn = el('button', {
           class: 'btn primary wide', type: 'button', disabled: ro,
@@ -16008,6 +16043,8 @@ const getLists = async () => {
           el('div', { class: 'phd' }, el('span', { class: 'hbox gold' }, icon('bolt')),
             el('div', {}, el('h2', {}, 'إيموجيات ردود الأوامر'), el('small', { class: 'muted' }, 'الإيموجيات اللي تظهر برسائل البوت (ميوت، سجن، باند، رتب...)'))),
           cmdBox,
+          el('div', { class: 'sep' }),
+          gamesImgBox,
           el('div', { class: 'sep' }),
           ownerEmbedBox);
       };
@@ -21945,6 +21982,47 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
 // روابط صور نظام الألعاب (بدّلهم بالروابط المباشرة)
 const GAMES_BG = 'https://res.cloudinary.com/dtz0urit6/image/upload/q_auto:best,f_jpg/cloudinary-tools-uploads/rqg2yy60pl0ergibbos1';
 const GAMES_LOGO = 'https://res.cloudinary.com/dtz0urit6/image/upload/q_auto:best,f_jpg/cloudinary-tools-uploads/kj4ewrcf09uuibaqhiem';
+// ===== صور نظام الألعاب (مرفوعة من الداشبورد، للمالك) =====
+const GM_DIR = path.resolve(DATA_DIR, 'ops-games');
+const gmFile = (kind) => {
+  for (const e of ['png', 'jpg', 'gif', 'webp']) {
+    const f = path.join(GM_DIR, kind + '.' + e);
+    if (fs.existsSync(f)) return f;
+  }
+  return null;
+};
+const gmRm = (kind) => { for (const e of ['png', 'jpg', 'gif', 'webp']) { try { fs.unlinkSync(path.join(GM_DIR, kind + '.' + e)); } catch (_) {} } };
+app.get('/games-img/:kind', (req, res) => {
+  if (!['bg', 'logo'].includes(req.params.kind)) return res.status(404).end();
+  const f = gmFile(req.params.kind);
+  if (!f) return res.status(404).end();
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(f);
+});
+app.get('/api/owner/games-img', auth, ownerOnly, (req, res) => {
+  const v = (k) => { const f = gmFile(k); return f ? fs.statSync(f).mtimeMs : 0; };
+  res.json({ bg: v('bg'), logo: v('logo') });
+});
+app.post('/api/owner/games-img/:kind', auth, ownerOnly, (req, res) => {
+  const kind = req.params.kind;
+  if (!['bg', 'logo'].includes(kind)) return res.status(404).json({ error: 'not_found' });
+  const v = (req.body || {}).image;
+  const ok = imgCheck(v, 8);
+  if (ok !== true || v === null) return res.status(400).json({ error: ok === true ? 'bad_image' : ok });
+  const m = /^data:image\/(png|jpeg|gif|webp);base64,(.+)$/.exec(v);
+  if (!m) return res.status(400).json({ error: 'bad_image' });
+  try {
+    fs.mkdirSync(GM_DIR, { recursive: true });
+    gmRm(kind);
+    fs.writeFileSync(path.join(GM_DIR, kind + '.' + BG_EXT[m[1]]), Buffer.from(m[2], 'base64'));
+  } catch (e) { console.error(e); return res.status(500).json({ error: 'server_error' }); }
+  res.json({ ok: true });
+});
+app.delete('/api/owner/games-img/:kind', auth, ownerOnly, (req, res) => {
+  if (!['bg', 'logo'].includes(req.params.kind)) return res.status(404).json({ error: 'not_found' });
+  gmRm(req.params.kind);
+  res.json({ ok: true });
+});
 const GAMES_HTML = `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
