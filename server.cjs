@@ -22055,6 +22055,29 @@ const GAMES_HTML = `<!doctype html>
     .gback:hover { transform: translateY(-2px); background: rgba(255,255,255,.12); }
     .gtop { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; border-bottom: 1px solid rgba(255,255,255,.15); background: rgba(5,5,6,.6); backdrop-filter: blur(8px); }
     .gtop a { color: var(--p3); text-decoration: none; font-weight: 800; }
+        .gburger {
+      width: 54px; height: 54px; border-radius: 50%; border: 1px solid rgba(255,255,255,.3); background: rgba(0,0,0,.45);
+      color: #fff; display: grid; place-items: center; cursor: pointer; transition: transform .18s ease, background .18s ease;
+    }
+    .gburger:hover { transform: translateY(-2px); background: rgba(255,255,255,.12); }
+    .gburger:active { transform: scale(.94); }
+    .gburger svg { width: 24px; height: 24px; }
+    .gright { display: flex; align-items: center; gap: 14px; }
+    .gscrim { position: fixed; inset: 0; background: rgba(0,0,0,.6); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 40; }
+    .gdrawer {
+      position: fixed; top: 0; bottom: 0; inset-inline-start: 0; z-index: 50; display: flex; width: 90px;
+      background: rgba(8,8,10,.94); border-inline-end: 1px solid #1b1c23;
+      transform: translateX(100%); transition: transform .25s ease; visibility: hidden;
+    }
+    body.gopen .gdrawer { transform: none; visibility: visible; width: min(340px, 100vw); }
+    body.gopen .gscrim { opacity: 1; pointer-events: auto; }
+    .grail { width: 70px; flex: none; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0; background: rgba(5,5,6,.9); border-inline-start: 1px solid #1b1c23; scrollbar-width: none; }
+    .grail::-webkit-scrollbar { display: none; }
+    .gritem { width: 46px; height: 46px; border-radius: 14px; overflow: hidden; display: grid; place-items: center; background: #25262d; color: #fff; font-weight: 800; border: 2px solid transparent; flex: none; text-decoration: none; transition: transform .18s ease; }
+    .gritem img { width: 100%; height: 100%; object-fit: cover; }
+    .gritem:hover { transform: translateY(-2px); }
+    .gritem.me { border-color: #fff; }
+    .gpanel { flex: 1; min-width: 0; }
     main { width: min(1000px, 100% - 28px); margin: 40px auto; display: grid; gap: 18px; }
     h1 { font-size: 2rem; background: linear-gradient(90deg, var(--p3), #fff); -webkit-background-clip: text; background-clip: text; color: transparent; }
   </style>
@@ -22065,12 +22088,58 @@ const GAMES_HTML = `<!doctype html>
       <img class="glogo" src="__GLOGO__" alt="OPS" title="تحديث الصفحة" role="button" tabindex="0" onclick="location.reload()" onkeydown="if(event.key==='Enter')location.reload()">
       <span>𝗢𝗣𝗦 𝗚𝗔𝗠𝗘𝗦</span>
     </div>
-    <a class="gback" href="/dashboard"><span>رجوع</span><span dir="ltr">OPS System</span><span>→</span></a>
+    <div class="gright">
+      <a class="gback" href="/dashboard"><span>رجوع</span><span dir="ltr">OPS System</span><span>→</span></a>
+      <button id="gburger" class="gburger" type="button" aria-label="القائمة">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
   </header>
+  <div id="gscrim" class="gscrim"></div>
+  <aside class="gdrawer" aria-label="القائمة">
+    <div id="grail" class="grail"></div>
+    <div class="gpanel"></div>
+  </aside>
   <main>
     <h1>نظام الألعاب</h1>
     <!-- هون بنضيف الخيارات لاحقاً -->
   </main>
+  <script>
+  (function () {
+    var body = document.body;
+    var rail = document.getElementById('grail');
+    document.getElementById('gburger').addEventListener('click', function () { body.classList.toggle('gopen'); });
+    document.getElementById('gscrim').addEventListener('click', function () { body.classList.remove('gopen'); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') body.classList.remove('gopen'); });
+
+    function mk(href, title, inner, cls) {
+      var a = document.createElement('a');
+      a.className = 'gritem' + (cls ? ' ' + cls : '');
+      a.href = href; a.title = title;
+      a.appendChild(inner);
+      return a;
+    }
+    function img(src) { var i = document.createElement('img'); i.src = src; i.alt = ''; return i; }
+    function txt(t) { var s = document.createElement('span'); s.textContent = t; return s; }
+
+    Promise.all([
+      fetch('/api/me').then(function (r) { return r.json(); }),
+      fetch('/api/guilds').then(function (r) { return r.json(); }).catch(function () { return []; })
+    ]).then(function (res) {
+      var me = res[0], guilds = res[1];
+      var av = me.avatar
+        ? 'https://cdn.discordapp.com/avatars/' + me.id + '/' + me.avatar + '.png?size=128'
+        : 'https://cdn.discordapp.com/embed/avatars/0.png';
+      rail.appendChild(mk('/dashboard', me.name, img(av), 'me'));
+      guilds.filter(function (g) { return g.botIn; }).forEach(function (g) {
+        var inner = g.icon
+          ? img('https://cdn.discordapp.com/icons/' + g.id + '/' + g.icon + '.' + (g.icon.indexOf('a_') === 0 ? 'gif' : 'png') + '?size=128')
+          : txt([].slice.call(g.name.replace(/[^\p{L}\p{N} ]/gu, '').trim()).slice(0, 2).join('') || '؟');
+        rail.appendChild(mk('/dashboard#/g/' + g.id, g.name, inner));
+      });
+    }).catch(function () {});
+  })();
+  </script>
 </body>
 </html>`;
 const DASH_HTML = `<!doctype html>
