@@ -21943,8 +21943,8 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
 </body>
 </html>`;
 // روابط صور نظام الألعاب (بدّلهم بالروابط المباشرة)
-const GAMES_BG = 'https://imagetourls.com/ar/v?u=https%3A%2F%2Fcdn.imagetourls.com%2Fuploads%2FtyImg%2F5cYewxAN.jpg';
-const GAMES_LOGO = 'https://imagetourls.com/ar/v?u=https%3A%2F%2Fcdn.imagetourls.com%2Fuploads%2FtyImg%2F2N8CAbBj.webp';
+const GAMES_BG = 'https://imagetourls.com/ar/v?u=https%3A%2F%2Fcdn.imagetourls.com%2Fuploads%2FtyImg%2FmLCdtbby.jpg';
+const GAMES_LOGO = 'https://imagetourls.com/ar/v?u=https%3A%2F%2Fcdn.imagetourls.com%2Fuploads%2FtyImg%2FGs1VeDCv.webp';
 const GAMES_HTML = `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
