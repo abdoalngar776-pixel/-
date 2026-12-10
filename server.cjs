@@ -756,7 +756,7 @@ app.get('/dashboard', (req, res) => {
 app.get('/soon', (req, res) => res.redirect('/dashboard'));
 app.get('/games', (req, res) => {
   if (!req.session.user) return res.redirect('/');
-  res.type('html').send(GAMES_HTML);
+  res.type('html').send(GAMES_HTML.replace(/__GBG__/g, GAMES_BG).replace(/__GLOGO__/g, GAMES_LOGO));
 });
 
 app.get('/api/config', (req, res) => res.json({ supportUrl: SUPPORT_URL, loggedIn: Boolean(req.session.user) }));
@@ -21942,6 +21942,9 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   <script src="/app.js"></script>
 </body>
 </html>`;
+// روابط صور نظام الألعاب (بدّلهم بالروابط المباشرة)
+const GAMES_BG = 'https://imagetourls.com/ar/v?u=https%3A%2F%2Fcdn.imagetourls.com%2Fuploads%2FtyImg%2F5cYewxAN.jpg';
+const GAMES_LOGO = 'https://imagetourls.com/ar/v?u=https%3A%2F%2Fcdn.imagetourls.com%2Fuploads%2FtyImg%2F2N8CAbBj.webp';
 const GAMES_HTML = `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -21955,16 +21958,37 @@ const GAMES_HTML = `<!doctype html>
     * { box-sizing: border-box; margin: 0; }
     body {
       min-height: 100vh; font-family: Cairo, sans-serif; color: #fff;
-      background: radial-gradient(ellipse at 50% 0%, #2d1b7a 0%, #0a0618 65%);
+      background: #0a0618 url('__GBG__') center / cover no-repeat fixed;
     }
-    .gtop { display: flex; align-items: center; justify-content: space-between; padding: 18px 28px; border-bottom: 1px solid rgba(139,124,255,.25); }
+    body::before { content: ""; position: fixed; inset: 0; z-index: -1; background: rgba(0,0,0,.45); }
+    .gbrand { display: flex; align-items: center; gap: 14px; font-weight: 800; font-size: 1.25rem; letter-spacing: 2px; }
+    .glogo {
+      width: 54px; height: 54px; border-radius: 50%; object-fit: cover; cursor: pointer;
+      border: 1px solid rgba(255,255,255,.25);
+      transition: transform .25s ease, box-shadow .25s ease, border-color .25s ease;
+    }
+    .glogo:hover { transform: scale(1.12) rotate(-8deg); border-color: #fff; box-shadow: 0 0 22px rgba(255,255,255,.55); }
+    .glogo:active { transform: scale(.9) rotate(8deg); }
+    .gback {
+      display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 22px;
+      border-radius: 23px; border: 1px solid rgba(255,255,255,.4); background: rgba(0,0,0,.45);
+      color: #fff !important; font-weight: 800; transition: transform .18s ease, background .18s ease;
+    }
+    .gback:hover { transform: translateY(-2px); background: rgba(255,255,255,.12); }
+    .gtop { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; border-bottom: 1px solid rgba(255,255,255,.15); background: rgba(5,5,6,.6); backdrop-filter: blur(8px); }
     .gtop a { color: var(--p3); text-decoration: none; font-weight: 800; }
     main { width: min(1000px, 100% - 28px); margin: 40px auto; display: grid; gap: 18px; }
     h1 { font-size: 2rem; background: linear-gradient(90deg, var(--p3), #fff); -webkit-background-clip: text; background-clip: text; color: transparent; }
   </style>
 </head>
 <body>
-  <header class="gtop"><b>🎮 OPS GAMES</b><a href="/dashboard">← الداشبورد</a></header>
+  <header class="gtop">
+    <div class="gbrand">
+      <img class="glogo" src="__GLOGO__" alt="OPS" title="تحديث الصفحة" role="button" tabindex="0" onclick="location.reload()" onkeydown="if(event.key==='Enter')location.reload()">
+      <span>𝗢𝗣𝗦 𝗚𝗔𝗠𝗘𝗦</span>
+    </div>
+    <a class="gback" href="/dashboard">← Back to OPS System</a>
+  </header>
   <main>
     <h1>نظام الألعاب</h1>
     <!-- هون بنضيف الخيارات لاحقاً -->
