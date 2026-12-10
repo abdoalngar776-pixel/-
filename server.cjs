@@ -21970,7 +21970,7 @@ const GAMES_HTML = `<!doctype html>
     .glogo:hover { transform: scale(1.12) rotate(-8deg); border-color: #fff; box-shadow: 0 0 22px rgba(255,255,255,.55); }
     .glogo:active { transform: scale(.9) rotate(8deg); }
     .gback {
-      display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 22px;
+      display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 22px; text-decoration: none;
       border-radius: 23px; border: 1px solid rgba(255,255,255,.4); background: rgba(0,0,0,.45);
       color: #fff !important; font-weight: 800; transition: transform .18s ease, background .18s ease;
     }
@@ -21987,7 +21987,7 @@ const GAMES_HTML = `<!doctype html>
       <img class="glogo" src="__GLOGO__" alt="OPS" title="تحديث الصفحة" role="button" tabindex="0" onclick="location.reload()" onkeydown="if(event.key==='Enter')location.reload()">
       <span>𝗢𝗣𝗦 𝗚𝗔𝗠𝗘𝗦</span>
     </div>
-    <a class="gback" href="/dashboard">← Back to OPS System</a>
+    <a class="gback" href="/dashboard"><span>رجوع</span><span dir="ltr">OPS System</span><span>→</span></a>
   </header>
   <main>
     <h1>نظام الألعاب</h1>
