@@ -923,7 +923,21 @@ app.get('/api/overview', auth, (req, res) => {
     owner,
   });
 });
-
+// ===== نظرة عامة نظام الألعاب =====
+app.get('/api/games/overview', auth, (req, res) => {
+  const uid = req.session.user.id;
+  const gs = (db.gameStats || {})[uid] || { points: 0, today: 0, day: '' };
+  const today = gs.day === dayKey(Date.now()) ? gs.today : 0;
+  const list = Object.entries(db.gameStats || {}).filter(([, v]) => v.points > 0).sort((a, b) => b[1].points - a[1].points);
+  const idx = list.findIndex(([id]) => id === uid);
+  let owner = null;
+  if (OWNER_IDS.includes(uid) && client && botReady) {
+    let users = 0;
+    for (const g of client.guilds.cache.values()) users += g.memberCount || 0;
+    owner = { users, servers: client.guilds.cache.size };
+  }
+  res.json({ rank: idx < 0 ? null : idx + 1, points: gs.points || 0, today, owner });
+});
 app.get('/api/guilds', auth, wrap(async (req, res) => {
   const have = (await sharedGuilds(req)).map((g) => ({ ...g, botIn: true }));
   res.json([...have, ...(await missingGuilds(req))]);
@@ -22080,6 +22094,32 @@ const GAMES_HTML = `<!doctype html>
     .gpanel { flex: 1; min-width: 0; }
     main { width: min(1000px, 100% - 28px); margin: 40px auto; display: grid; gap: 18px; }
     h1 { font-size: 2rem; background: linear-gradient(90deg, var(--p3), var(--p4)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+        [hidden] { display: none !important; }
+    .gpanel { display: flex; flex-direction: column; overflow: hidden; }
+    .gphead { display: flex; align-items: center; gap: 12px; padding: 20px 16px; font-weight: 800; }
+    .gphead img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; }
+    .gmenu { display: grid; gap: 4px; padding: 0 10px; overflow-y: auto; scrollbar-width: none; }
+    .gmenu::-webkit-scrollbar { display: none; }
+    .gmi { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px; color: #c9c2ff; text-decoration: none; font-weight: 800; font-size: .92rem; transition: background .18s, transform .18s; }
+    .gmi:hover { background: rgba(91,63,214,.28); transform: translateX(-3px); }
+    .gmi.active { color: #fff; background: linear-gradient(270deg, rgba(139,124,255,.38), transparent); }
+    .gmi .e { font-size: 1.2rem; width: 26px; text-align: center; flex: none; }
+    .gg { font-size: clamp(1.6rem, 5vw, 2.4rem); font-weight: 800; line-height: 1.4; }
+    .gg span { background: linear-gradient(90deg, var(--p3), var(--p4)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .glead { color: #c9c2ff; line-height: 1.9; }
+    .gstatus { display: flex; align-items: center; gap: 12px; padding: 16px 24px; border: 1px solid var(--line); border-radius: 30px; background: var(--card); font-weight: 800; letter-spacing: .6px; }
+    .gdot { width: 10px; height: 10px; border-radius: 50%; background: #5b5f6b; }
+    .gdot.on { background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+    .gcards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+    .gcard { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 22px; backdrop-filter: blur(6px); transition: transform .18s, border-color .18s; }
+    .gcard:hover { transform: translateY(-3px); border-color: var(--p3); }
+    .gcard strong { display: block; font-size: 1.9rem; font-weight: 800; line-height: 1.2; }
+    .gcard small { color: #b9b2e8; font-weight: 700; }
+    .gico { width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center; font-size: 1.7rem; background: rgba(91,63,214,.25); border: 1px solid var(--line); flex: none; }
+    .gpan { display: grid; gap: 12px; padding: 22px; background: var(--card); border: 1px solid var(--line); border-radius: 26px; }
+    .gpan p { color: #c9c2ff; line-height: 1.9; }
+    .gbtn { display: inline-flex; align-items: center; justify-content: center; height: 54px; padding: 0 26px; width: fit-content; border-radius: 16px; background: linear-gradient(135deg, #8b7cff, #5b3fd6); color: #fff; text-decoration: none; font-weight: 800; transition: transform .18s, box-shadow .18s; }
+    .gbtn:hover { transform: translateY(-2px); box-shadow: 0 0 24px rgba(139,124,255,.6); }
   </style>
 </head>
 <body>
@@ -22098,45 +22138,123 @@ const GAMES_HTML = `<!doctype html>
   <div id="gscrim" class="gscrim"></div>
   <aside class="gdrawer" aria-label="القائمة">
     <div id="grail" class="grail"></div>
-    <div class="gpanel"></div>
+    <div class="gpanel">
+      <div class="gphead"><img id="gpav" alt=""><span id="gpname"></span></div>
+      <nav class="gmenu" id="gmenu"></nav>
+    </div>
   </aside>
   <main>
-    <h1>نظام الألعاب</h1>
-    <!-- هون بنضيف الخيارات لاحقاً -->
+    <section id="vOverview" style="display:grid;gap:18px">
+      <h1 class="gg">مرحباً، <span id="gname"></span> 👋</h1>
+      <p class="glead">لوحة نظام الألعاب. تابع نقاطك وتقدمك في جميع الألعاب.</p>
+      <div class="gstatus"><span class="gdot" id="gstat"></span><span id="gstatT">GAMES SYSTEM</span></div>
+      <div class="gcards" id="gcards"></div>
+      <section class="gpan">
+        <h2>ترقية السيرفر إلى OPS Premium ⭐</h2>
+        <p>احصل على ميزات حصرية لنظام الألعاب مع إدارة سهلة للاشتراك.</p>
+        <a class="gbtn" href="/dashboard#/premium">استعراض الخطط والمزايا</a>
+      </section>
+    </section>
+    <section id="vLog" class="gpan" hidden>
+      <h2>🏆 سجل الإنجازات</h2>
+      <p>هذه الصفحة قيد التجهيز 🚧، رح يظهر هون كل تاريخ نشاطك وإنجازاتك بالألعاب.</p>
+    </section>
   </main>
-  <script>
+    <script>
   (function () {
     var body = document.body;
     var rail = document.getElementById('grail');
-    document.getElementById('gburger').addEventListener('click', function () { body.classList.toggle('gopen'); });
-    document.getElementById('gscrim').addEventListener('click', function () { body.classList.remove('gopen'); });
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') body.classList.remove('gopen'); });
-
-    function mk(href, title, inner, cls) {
-      var a = document.createElement('a');
-      a.className = 'gritem' + (cls ? ' ' + cls : '');
-      a.href = href; a.title = title;
-      a.appendChild(inner);
-      return a;
-    }
+    var menu = document.getElementById('gmenu');
+    function $(id) { return document.getElementById(id); }
     function img(src) { var i = document.createElement('img'); i.src = src; i.alt = ''; return i; }
     function txt(t) { var s = document.createElement('span'); s.textContent = t; return s; }
+    function nf(n) { return Number(n || 0).toLocaleString('en-US'); }
+
+    $('gburger').addEventListener('click', function () { body.classList.toggle('gopen'); });
+    $('gscrim').addEventListener('click', function () { body.classList.remove('gopen'); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') body.classList.remove('gopen'); });
+
+    function railItem(href, title, inner, cls) {
+      var a = document.createElement('a');
+      a.className = 'gritem' + (cls ? ' ' + cls : '');
+      a.href = href; a.title = title; a.appendChild(inner);
+      return a;
+    }
+    function menuItem(id, emoji, label, href, ext) {
+      var a = document.createElement('a');
+      a.className = 'gmi'; a.href = href; a.setAttribute('data-id', id);
+      if (ext) { a.target = '_blank'; a.rel = 'noopener'; }
+      var e = document.createElement('span'); e.className = 'e'; e.textContent = emoji;
+      a.appendChild(e); a.appendChild(txt(label));
+      return a;
+    }
+    function card(ic, value, label) {
+      var d = document.createElement('div'); d.className = 'gcard';
+      var t = document.createElement('div');
+      var s = document.createElement('strong'); s.textContent = value;
+      var l = document.createElement('small'); l.textContent = label;
+      t.appendChild(s); t.appendChild(l);
+      var i = document.createElement('div'); i.className = 'gico'; i.textContent = ic;
+      d.appendChild(t); d.appendChild(i);
+      return d;
+    }
+    function showView() {
+      var log = location.hash === '#/log';
+      $('vOverview').hidden = log;
+      $('vLog').hidden = !log;
+      [].forEach.call(menu.children, function (a) {
+        a.classList.toggle('active', a.getAttribute('data-id') === (log ? 'log' : 'overview'));
+      });
+      body.classList.remove('gopen');
+    }
+    window.addEventListener('hashchange', showView);
 
     Promise.all([
       fetch('/api/me').then(function (r) { return r.json(); }),
-      fetch('/api/guilds').then(function (r) { return r.json(); }).catch(function () { return []; })
+      fetch('/api/guilds').then(function (r) { return r.json(); }).catch(function () { return []; }),
+      fetch('/api/games/overview').then(function (r) { return r.json(); }).catch(function () { return {}; })
     ]).then(function (res) {
-      var me = res[0], guilds = res[1];
+      var me = res[0], guilds = res[1], ov = res[2] || {};
       var av = me.avatar
         ? 'https://cdn.discordapp.com/avatars/' + me.id + '/' + me.avatar + '.png?size=128'
         : 'https://cdn.discordapp.com/embed/avatars/0.png';
-      rail.appendChild(mk('/dashboard', me.name, img(av), 'me'));
+
+      // الشريط الجانبي الصغير
+      rail.appendChild(railItem('/dashboard', me.name, img(av), 'me'));
       guilds.filter(function (g) { return g.botIn; }).forEach(function (g) {
         var inner = g.icon
           ? img('https://cdn.discordapp.com/icons/' + g.id + '/' + g.icon + '.' + (g.icon.indexOf('a_') === 0 ? 'gif' : 'png') + '?size=128')
-          : txt([].slice.call(g.name.replace(/[^\p{L}\p{N} ]/gu, '').trim()).slice(0, 2).join('') || '؟');
-        rail.appendChild(mk('/dashboard#/g/' + g.id, g.name, inner));
+          : txt([].slice.call(g.name.replace(/[^\\p{L}\\p{N} ]/gu, '').trim()).slice(0, 2).join('') || '؟');
+        rail.appendChild(railItem('/dashboard#/g/' + g.id, g.name, inner));
       });
+
+      // القائمة
+      $('gpav').src = av;
+      $('gpname').textContent = me.name;
+      menu.appendChild(menuItem('overview', '🏠', 'نظرة عامة', '#/'));
+      menu.appendChild(menuItem('premium', '👑', 'الاشتراكات والبريميوم', '/dashboard#/premium'));
+      menu.appendChild(menuItem('servers', '🖥️', 'السيرفرات', '/dashboard#/servers'));
+      menu.appendChild(menuItem('leaders', '🏆', 'لوحة المتصدرين', '/dashboard#/leaders'));
+      if (me.isOwner) menu.appendChild(menuItem('premadmin', '⚡', 'تفعيل البريميوم (مالك)', '/dashboard#/premadmin'));
+      menu.appendChild(menuItem('log', '🏅', 'سجل الإنجازات', '#/log'));
+      menu.appendChild(menuItem('updates', '📣', 'آخر التحديثات', '/dashboard#/updates'));
+      menu.appendChild(menuItem('guide', '📖', 'الدليل والشروحات', '/dashboard#/guide'));
+      menu.appendChild(menuItem('support', '🛟', 'الدعم الفني', me.supportUrl, true));
+
+      // النظرة العامة
+      $('gname').textContent = me.name;
+      var on = !!(me.bot && me.bot.online);
+      $('gstat').classList.toggle('on', on);
+      $('gstatT').textContent = on ? 'GAMES SYSTEM ONLINE' : 'GAMES SYSTEM OFFLINE';
+      var c = $('gcards');
+      c.appendChild(card('👑', ov.rank ? '#' + nf(ov.rank) : '—', 'ترتيبك في الألعاب'));
+      c.appendChild(card('⭐', nf(ov.points), 'نقاط الألعاب'));
+      c.appendChild(card('📅', nf(ov.today), 'نقاط اليوم'));
+      if (ov.owner) {
+        c.appendChild(card('👥', nf(ov.owner.users), 'إجمالي أعضاء السيرفرات (خاص بالمالك)'));
+        c.appendChild(card('🖥️', nf(ov.owner.servers), 'عدد السيرفرات (خاص بالمالك)'));
+      }
+      showView();
     }).catch(function () {});
   })();
   </script>
