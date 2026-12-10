@@ -22032,54 +22032,54 @@ const GAMES_HTML = `<!doctype html>
   <link rel="icon" href="/icon-192.png">
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800&display=swap" rel="stylesheet">
   <style>
-    :root { --p1: #1a1040; --p2: #4b35c8; --p3: #9b8cff; }
+    :root { --p1: #1a1040; --p2: #5b3fd6; --p3: #9b8cff; --p4: #b9adff; --line: rgba(155,140,255,.35); --card: rgba(18,10,48,.78); }
     * { box-sizing: border-box; margin: 0; }
     body {
       min-height: 100vh; font-family: Cairo, sans-serif; color: #fff;
       background: #0a0618 url('__GBG__') center / cover no-repeat fixed;
     }
-    body::before { content: ""; position: fixed; inset: 0; z-index: -1; background: rgba(0,0,0,.45); }
+    body::before { content: ""; position: fixed; inset: 0; z-index: -1; background: linear-gradient(180deg, rgba(26,16,64,.55), rgba(10,6,24,.7)); }
     .gbrand { display: flex; align-items: center; gap: 14px; font-weight: 800; font-size: 1.25rem; letter-spacing: 2px; }
     .glogo {
       width: 54px; height: 54px; border-radius: 50%; object-fit: cover; cursor: pointer;
-      border: 1px solid rgba(255,255,255,.25);
+      border: 1px solid var(--p3);
       transition: transform .25s ease, box-shadow .25s ease, border-color .25s ease;
     }
-    .glogo:hover { transform: scale(1.12) rotate(-8deg); border-color: #fff; box-shadow: 0 0 22px rgba(255,255,255,.55); }
+    .glogo:hover { transform: scale(1.12) rotate(-8deg); border-color: var(--p4); box-shadow: 0 0 22px rgba(155,140,255,.7); }
     .glogo:active { transform: scale(.9) rotate(8deg); }
     .gback {
       display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 22px; text-decoration: none;
-      border-radius: 23px; border: 1px solid rgba(255,255,255,.4); background: rgba(0,0,0,.45);
-      color: #fff !important; font-weight: 800; transition: transform .18s ease, background .18s ease;
+      border-radius: 23px; border: 1px solid var(--p3); background: rgba(75,53,200,.28);
+      color: var(--p4) !important; font-weight: 800; transition: transform .18s ease, background .18s ease, box-shadow .18s ease;
     }
-    .gback:hover { transform: translateY(-2px); background: rgba(255,255,255,.12); }
-    .gtop { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; border-bottom: 1px solid rgba(255,255,255,.15); background: rgba(5,5,6,.6); backdrop-filter: blur(8px); }
+    .gback:hover { transform: translateY(-2px); background: rgba(91,63,214,.5); box-shadow: 0 0 18px rgba(155,140,255,.45); }
+    .gtop { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; border-bottom: 1px solid var(--line); background: rgba(13,8,32,.72); backdrop-filter: blur(8px); }
     .gtop a { color: var(--p3); text-decoration: none; font-weight: 800; }
         .gburger {
-      width: 54px; height: 54px; border-radius: 50%; border: 1px solid rgba(255,255,255,.3); background: rgba(0,0,0,.45);
-      color: #fff; display: grid; place-items: center; cursor: pointer; transition: transform .18s ease, background .18s ease;
+      width: 54px; height: 54px; border-radius: 50%; border: 1px solid var(--p3); background: rgba(75,53,200,.28);
+      color: var(--p4); display: grid; place-items: center; cursor: pointer; transition: transform .18s ease, background .18s ease, box-shadow .18s ease;
     }
-    .gburger:hover { transform: translateY(-2px); background: rgba(255,255,255,.12); }
+    .gburger:hover { transform: translateY(-2px); background: rgba(91,63,214,.5); box-shadow: 0 0 18px rgba(155,140,255,.45); }
     .gburger:active { transform: scale(.94); }
     .gburger svg { width: 24px; height: 24px; }
     .gright { display: flex; align-items: center; gap: 14px; }
-    .gscrim { position: fixed; inset: 0; background: rgba(0,0,0,.6); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 40; }
+    .gscrim { position: fixed; inset: 0; background: rgba(10,6,24,.7); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 40; }
     .gdrawer {
       position: fixed; top: 0; bottom: 0; inset-inline-start: 0; z-index: 50; display: flex; width: 90px;
-      background: rgba(8,8,10,.94); border-inline-end: 1px solid #1b1c23;
+      background: rgba(18,10,48,.96); border-inline-end: 1px solid var(--line);
       transform: translateX(100%); transition: transform .25s ease; visibility: hidden;
     }
     body.gopen .gdrawer { transform: none; visibility: visible; width: min(340px, 100vw); }
     body.gopen .gscrim { opacity: 1; pointer-events: auto; }
-    .grail { width: 70px; flex: none; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0; background: rgba(5,5,6,.9); border-inline-start: 1px solid #1b1c23; scrollbar-width: none; }
+    .grail { width: 70px; flex: none; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0; background: rgba(13,8,32,.95); border-inline-start: 1px solid var(--line); scrollbar-width: none; }
     .grail::-webkit-scrollbar { display: none; }
-    .gritem { width: 46px; height: 46px; border-radius: 14px; overflow: hidden; display: grid; place-items: center; background: #25262d; color: #fff; font-weight: 800; border: 2px solid transparent; flex: none; text-decoration: none; transition: transform .18s ease; }
+    .gritem { width: 46px; height: 46px; border-radius: 14px; overflow: hidden; display: grid; place-items: center; background: #251a5c; color: var(--p4); font-weight: 800; border: 2px solid transparent; flex: none; text-decoration: none; transition: transform .18s ease, box-shadow .18s ease; }
     .gritem img { width: 100%; height: 100%; object-fit: cover; }
-    .gritem:hover { transform: translateY(-2px); }
-    .gritem.me { border-color: #fff; }
+    .gritem:hover { transform: translateY(-2px); box-shadow: 0 0 14px rgba(155,140,255,.6); }
+    .gritem.me { border-color: var(--p3); box-shadow: 0 0 14px rgba(155,140,255,.5); }
     .gpanel { flex: 1; min-width: 0; }
     main { width: min(1000px, 100% - 28px); margin: 40px auto; display: grid; gap: 18px; }
-    h1 { font-size: 2rem; background: linear-gradient(90deg, var(--p3), #fff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    h1 { font-size: 2rem; background: linear-gradient(90deg, var(--p3), var(--p4)); -webkit-background-clip: text; background-clip: text; color: transparent; }
   </style>
 </head>
 <body>
@@ -22157,6 +22157,7 @@ const DASH_HTML = `<!doctype html>
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" href="/icon-192.png">
+    <meta name="theme-color" content="#1a1040">
   <link rel="canonical" href="__SITE__/">
   <meta property="og:title" content="OPS System — Discord Bot">
   <meta property="og:description" content="Arabic Discord bot: anti-nuke protection, tickets, logs, levels, economy and a full dashboard.">
