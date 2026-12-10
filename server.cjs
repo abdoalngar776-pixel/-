@@ -21883,7 +21883,7 @@ const INDEX_HTML = `<!doctype html>
       <p class="hero-desc">OPS System هو بوت ديسكورد عربي متكامل: حماية ضد التخريب (Anti-Nuke)، نظام تذاكر، أوامر إدارية، لوقات مفصلة، ترحيب بالصور، مستويات، واقتصاد داخلي، كله من لوحة تحكم سهلة.</p>
       <div id="notice" class="notice" role="alert">تعذّر تسجيل الدخول. حاول مرة أخرى.</div>
       <div class="hero-btns">
-        <button class="hbtn game" id="gameBtn" type="button">🎮 <span id="gameT">تفعيل نظام الألعاب</span></button>
+        <a class="hbtn game" id="gameBtn" href="/login">🎮 <span id="gameT">تفعيل نظام الألعاب</span></a>
         <a class="hbtn solid" id="enterBtn" href="/login"><i class="boltbadge"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg></i><span class="bt"><span id="enterT">تفعيل النظام</span></span></a>
         <a class="hbtn line" href="#explore">↓ استكشاف</a>
         
@@ -21911,11 +21911,11 @@ const INDEX_HTML = `<!doctype html>
   (function(){if(!window.chatbase||window.chatbase("getState")!=="initialized"){window.chatbase=(...arguments)=>{if(!window.chatbase.q){window.chatbase.q=[]}window.chatbase.q.push(arguments)};window.chatbase=new Proxy(window.chatbase,{get(target,prop){if(prop==="q"){return target.q}return(...args)=>target(prop,...args)}})}const onLoad=function(){const script=document.createElement("script");script.src="https://www.chatbase.co/embed.min.js";script.id="2-OQa7Y4SpHBj5SjNjK-F";script.domain="www.chatbase.co";document.body.appendChild(script)};if(document.readyState==="complete"){onLoad()}else{window.addEventListener("load",onLoad)}})();
   </script>
   <script>
-  <script>
 if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });
 (function () {
   var b = document.getElementById('gameBtn');
   if (!b) return;
+  var loggedIn = false;
   function popup() {
     var m = document.createElement('div');
     m.style.cssText = 'position:fixed;inset:0;z-index:999;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.75);backdrop-filter:blur(6px)';
@@ -21926,10 +21926,16 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     document.body.appendChild(m);
     m.addEventListener('click', function (e) { if (e.target === m || e.target.id === 'gmClose') m.remove(); });
   }
-  b.addEventListener('click', popup);
-  // لما يكون مسجل دخول: غيّر النص لـ "دخول نظام الألعاب"
+  b.addEventListener('click', function (e) {
+    if (!loggedIn) return;          // مو مسجل: خليه يروح /login عادي
+    e.preventDefault();
+    popup();
+  });
   fetch('/api/config').then(function (r) { return r.json(); }).then(function (c) {
-    if (c.loggedIn) document.getElementById('gameT').textContent = 'دخول نظام الألعاب';
+    if (c.loggedIn) {
+      loggedIn = true;
+      document.getElementById('gameT').textContent = 'دخول نظام الألعاب';
+    }
   }).catch(function () {});
 })();
 </script>
@@ -21945,11 +21951,11 @@ const GAMES_HTML = `<!doctype html>
   <link rel="icon" href="/icon-192.png">
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800&display=swap" rel="stylesheet">
   <style>
-    :root { --p1: #2a1b5e; --p2: #5b3fd6; --p3: #8b7cff; }
+    :root { --p1: #1a1040; --p2: #4b35c8; --p3: #9b8cff; }
     * { box-sizing: border-box; margin: 0; }
     body {
       min-height: 100vh; font-family: Cairo, sans-serif; color: #fff;
-      background: radial-gradient(ellipse at 50% 0%, #2a1b5e 0%, #0b0716 60%);
+      background: radial-gradient(ellipse at 50% 0%, #2d1b7a 0%, #0a0618 65%);
     }
     .gtop { display: flex; align-items: center; justify-content: space-between; padding: 18px 28px; border-bottom: 1px solid rgba(139,124,255,.25); }
     .gtop a { color: var(--p3); text-decoration: none; font-weight: 800; }
@@ -22000,29 +22006,13 @@ const DASH_HTML = `<!doctype html>
       <img class="brand-logo" src="/logo.png" alt="OPS" title="تحديث الصفحة" role="button" tabindex="0" onclick="location.reload()" onkeydown="if(event.key==='Enter')location.reload()">
     </div>
     <div style="display:flex;gap:10px;align-items:center">
-      
+            <button id="gamesBtn" class="hbtn game" type="button" style="height:46px;padding:0 18px;border-radius:23px;font-size:.9rem">🎮 دخول نظام الألعاب</button>
       <button id="pushBtn" type="button" style="display:none;height:46px;padding:0 18px;border-radius:23px;border:1px solid #fff;background:transparent;color:#fff;font:800 .9rem Cairo,sans-serif;cursor:pointer">🔔 فعّل الإشعارات</button>
       
       
       <button id="burger" class="burger" type="button" aria-label="القائمة"></button>
     </div>
-    <script>
-    (function(){
-      var b = document.getElementById('installBtn'), dp = window.__dp || null;
-      var standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-      if (!b || standalone) return;
-      var ua = navigator.userAgent;
-      var ios = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-      b.style.display = 'inline-block';
-      window.addEventListener('beforeinstallprompt', function(e){ e.preventDefault(); dp = e; window.__dp = e; });
-      window.addEventListener('appinstalled', function(){ b.style.display = 'none'; });
-      b.addEventListener('click', function(){
-        if (dp) { dp.prompt(); dp.userChoice.finally(function(){ dp = null; window.__dp = null; }); return; }
-        alert(ios ? 'لتثبيت التطبيق:\\n1) اضغط زر المشاركة (Share) بسفاري\\n2) اختر "إضافة إلى الشاشة الرئيسية"'
-                  : 'لتثبيت التطبيق: افتح قائمة المتصفح ⋮ واختر "تثبيت التطبيق" أو "إضافة إلى الشاشة الرئيسية".');
-      });
-    })();
-    </script>
+    
   </header>
   <div id="scrim" class="scrim"></div>
   <aside class="drawer" aria-label="القائمة">
@@ -22036,5 +22026,11 @@ const DASH_HTML = `<!doctype html>
   </script>
   <script src="/app.js"></script>
   <script src="/dash.js"></script>
+    <script>
+  (function () {
+    var b = document.getElementById('gamesBtn');
+    if (b) b.addEventListener('click', function () { location.href = '/games'; });
+  })();
+  </script>
 </body>
 </html>`
